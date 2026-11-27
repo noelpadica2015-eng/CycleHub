@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
+import AdminDashboard from "./components/AdminDashboard";
 import Deck from "./Deck";
 import { isConfigured, supabase } from "./lib/supabase";
 
@@ -18,18 +19,11 @@ type Booking = {
   status: string;
   created_at: string;
 };
-type CustomerRow = {
-  id: string;
-  email: string | null;
-  full_name: string | null;
-  phone: string | null;
-  created_at: string;
-};
+type UserRole = "customer" | "admin";
 type Notify = (message: string, error?: boolean) => void;
 
 const heroImage =
   "https://images.unsplash.com/photo-1635126039432-1742dbb90506?crop=entropy&cs=tinysrgb&fit=crop&fm=jpg&q=85&w=1600";
-const BOOKING_STATUSES = ["pending", "confirmed", "completed", "cancelled"];
 const statusLabel = (s: string) => s.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 const peso = (value: number) => `₱${Number(value).toLocaleString("en-PH")}`;
 const fmtDate = (d: string) => new Date(d).toLocaleString("en-PH", { dateStyle: "medium", timeStyle: "short" });
@@ -38,7 +32,7 @@ const services = [
   { name: "Brake Adjustment", price: 250, copy: "Check pads and brake balance" },
   { name: "Tire Replacement", price: 200, copy: "Install and pressure check" },
   { name: "Full Bike Service", price: 1200, copy: "Complete inspection and tune-up" },
-];
+] as const;
 
 function readAuthErrorFromUrl(): string | null {
   const searchParams = new URLSearchParams(window.location.search);
@@ -145,12 +139,13 @@ function Header({
           ))}
           {isAdmin && (
             <button
+              className={page === "admin" ? "active admin-nav-pill" : "admin-nav-pill"}
               onClick={() => {
                 navigate("admin");
                 setOpen(false);
               }}
             >
-              Admin
+              Admin Dashboard
             </button>
           )}
           <button
@@ -311,7 +306,9 @@ function ServicesPage({
   preselect: string;
   onBooked: () => void;
 }) {
-  const [selected, setSelected] = useState(services.find((s) => s.name === preselect) ?? services[0]);
+  const [selected, setSelected] = useState<(typeof services)[number]>(
+    services.find((s) => s.name === preselect) ?? services[0]
+  );
   const [date, setDate] = useState("");
   const [time, setTime] = useState("10:00 AM");
   const [bike, setBike] = useState("");
@@ -528,12 +525,14 @@ function BookingsPage({
 function AccountPage({
   session,
   bookings,
+  isAdmin,
   navigate,
   notify,
   onLogout,
 }: {
   session: Session | null;
   bookings: Booking[];
+  isAdmin: boolean;
   navigate: (p: Page) => void;
   notify: Notify;
   onLogout: () => void;
@@ -617,6 +616,7 @@ function AccountPage({
             {item}
           </button>
         ))}
+        {isAdmin && <button onClick={() => navigate("admin")}>Admin Dashboard</button>}
         <button onClick={onLogout}>Sign Out</button>
       </aside>
       <section className="account-content">
@@ -690,127 +690,6 @@ function AccountPage({
   );
 }
 
-function AdminPage({
-  navigate,
-  notify,
-  bookings,
-}: {
-  navigate: (p: Page) => void;
-  notify: Notify;
-  bookings: Booking[];
-}) {
-  const [tab, setTab] = useState("Dashboard");
-  const [customers, setCustomers] = useState<CustomerRow[]>([]);
-  useEffect(() => {
-    supabase
-      .from("profiles")
-      .select("id, email, full_name, phone, created_at")
-      .order("created_at", { ascending: false })
-      .then(({ data }) => setCustomers((data as CustomerRow[]) ?? []));
-  }, [tab]);
-
-  const revenue = bookings.filter((b) => b.status === "completed").reduce((s, b) => s + Number(b.price), 0);
-  const pending = bookings.filter((b) => b.status === "pending").length;
-  const setStatus = async (b: Booking, status: string) => {
-    const { error } = await supabase.from("service_bookings").update({ status }).eq("id", b.id);
-    if (error) notify(error.message, true);
-    else notify(`Booking #${b.id} → ${statusLabel(status)}`);
-  };
-
-  const BookingsTable = ({ rows }: { rows: Booking[] }) => (
-    <section className="admin-table">
-      <div className="table-head">
-        <span>Service</span>
-        <span>Schedule</span>
-        <span>Bike</span>
-        <span>Status</span>
-      </div>
-      {rows.map((b) => (
-        <div className="table-row" key={b.id}>
-          <span>
-            {b.service} · {peso(b.price)}
-          </span>
-          <span>
-            {b.booking_date} {b.booking_time}
-          </span>
-          <span>{b.bike_type || "—"}</span>
-          <select value={b.status} onChange={(e) => setStatus(b, e.target.value)}>
-            {BOOKING_STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {statusLabel(s)}
-              </option>
-            ))}
-          </select>
-        </div>
-      ))}
-      {!rows.length && <p>No bookings yet.</p>}
-    </section>
-  );
-
-  return (
-    <div className="admin-shell">
-      <aside className="admin-sidebar">
-        <Logo onClick={() => navigate("home")} />
-        <small>MANAGEMENT</small>
-        {["Dashboard", "Bookings", "Customers"].map((i) => (
-          <button className={i === tab ? "selected" : ""} key={i} onClick={() => setTab(i)}>
-            {i}
-          </button>
-        ))}
-        <Button variant="secondary" onClick={() => navigate("home")}>
-          Back to Site
-        </Button>
-      </aside>
-      <main className="admin-main">
-        <div className="admin-top">
-          <div>
-            <span className="eyebrow">ADMIN</span>
-            <h1>{tab}</h1>
-          </div>
-        </div>
-        {tab === "Dashboard" && (
-          <>
-            <div className="kpi-grid">
-              {[
-                ["Completed Revenue", peso(revenue)],
-                ["Bookings", String(bookings.length)],
-                ["Pending", String(pending)],
-                ["Customers", String(customers.length)],
-              ].map(([l, v]) => (
-                <article key={l}>
-                  <small>{l}</small>
-                  <strong>{v}</strong>
-                </article>
-              ))}
-            </div>
-            <h2>Recent bookings</h2>
-            <BookingsTable rows={bookings.slice(0, 5)} />
-          </>
-        )}
-        {tab === "Bookings" && <BookingsTable rows={bookings} />}
-        {tab === "Customers" && (
-          <section className="admin-table">
-            <div className="table-head">
-              <span>Name</span>
-              <span>Email</span>
-              <span>Phone</span>
-              <span>Joined</span>
-            </div>
-            {customers.map((c) => (
-              <div className="table-row" key={c.id}>
-                <span>{c.full_name || "—"}</span>
-                <span>{c.email || "—"}</span>
-                <span>{c.phone || "—"}</span>
-                <span>{fmtDate(c.created_at)}</span>
-              </div>
-            ))}
-          </section>
-        )}
-      </main>
-    </div>
-  );
-}
-
 export default function App() {
   const [page, setPage] = useState<Page>(() =>
     readAuthErrorFromUrl() ? "login" : toPage(new URLSearchParams(window.location.search).get("page"))
@@ -818,24 +697,24 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(() => readAuthErrorFromUrl());
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [role, setRole] = useState<UserRole | null>(null);
+  const [roleReady, setRoleReady] = useState(false);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [preselect, setPreselect] = useState("");
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
   const uid = session?.user.id;
+  const isAdmin = role === "admin";
 
   const notify: Notify = useCallback((message, error) => {
     setToast({ message, error });
     window.setTimeout(() => setToast(null), 4000);
   }, []);
 
-  const navigate = useCallback((target: Page) => {
+  const navigate = useCallback((target: Page, replace = false) => {
     setPage(target);
-    window.history.pushState(
-      {},
-      "",
-      target === "home" ? window.location.pathname : `${window.location.pathname}?page=${target}`
-    );
+    const nextUrl = target === "home" ? window.location.pathname : `${window.location.pathname}?page=${target}`;
+    if (replace) window.history.replaceState({}, "", nextUrl);
+    else window.history.pushState({}, "", nextUrl);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
 
@@ -876,9 +755,18 @@ export default function App() {
 
   useEffect(() => {
     if (session && page === "login") {
-      navigate("home");
+      navigate("home", true);
     }
   }, [session, page, navigate]);
+
+  // Protect admin route: redirect non-admins back to the main site
+  useEffect(() => {
+    if (!authReady || !roleReady) return;
+    if (page === "admin" && (!session || !isAdmin)) {
+      notify("Admin access required", true);
+      navigate("home", true);
+    }
+  }, [authReady, roleReady, page, session, isAdmin, navigate, notify]);
 
   useEffect(() => {
     const onPop = () => setPage(toPage(new URLSearchParams(window.location.search).get("page")));
@@ -894,17 +782,28 @@ export default function App() {
   }, [uid]);
 
   useEffect(() => {
+    if (!authReady) return;
     if (!uid) {
-      setIsAdmin(false);
+      setRole(null);
+      setRoleReady(true);
       setBookings([]);
       return;
     }
+
+    let active = true;
+    setRoleReady(false);
+
     supabase
-      .from("user_roles")
+      .from("profiles")
       .select("role")
-      .eq("user_id", uid)
+      .eq("id", uid)
       .maybeSingle()
-      .then(({ data }) => setIsAdmin(data?.role === "admin"));
+      .then(({ data }) => {
+        if (!active) return;
+        setRole(data?.role === "admin" ? "admin" : "customer");
+        setRoleReady(true);
+      });
+
     reloadBookings();
     const ch = supabase
       .channel(`bookings-${uid}`)
@@ -912,13 +811,16 @@ export default function App() {
       .subscribe((status) => {
         if (status === "SUBSCRIBED") reloadBookings();
       });
+
     return () => {
+      active = false;
       supabase.removeChannel(ch);
     };
-  }, [uid, reloadBookings]);
+  }, [authReady, uid, reloadBookings]);
 
   const logout = async () => {
     await supabase.auth.signOut();
+    setRole(null);
     notify("Signed out");
     navigate("home");
   };
@@ -939,7 +841,7 @@ export default function App() {
       </main>
     );
   }
-  if (!authReady) {
+  if (!authReady || (page === "admin" && !roleReady)) {
     return (
       <main className="section container">
         <p>Loading…</p>
@@ -966,27 +868,38 @@ export default function App() {
     content = <LoginPage notify={notify} authError={authError} onClearError={() => setAuthError(null)} />;
   else if (page === "account")
     content = session ? (
-      <AccountPage session={session} bookings={mine} navigate={navigate} notify={notify} onLogout={logout} />
+      <AccountPage
+        session={session}
+        bookings={mine}
+        isAdmin={isAdmin}
+        navigate={navigate}
+        notify={notify}
+        onLogout={logout}
+      />
     ) : (
       <LoginPage notify={notify} authError={authError} onClearError={() => setAuthError(null)} />
     );
-  else if (page === "admin")
-    content = isAdmin ? (
-      <AdminPage navigate={navigate} notify={notify} bookings={bookings} />
-    ) : (
-      <main className="section container empty-state">
-        <h2>Admins only</h2>
-        <p>Your account does not have administrator access.</p>
-        <Button onClick={() => navigate("home")}>Back to site</Button>
-      </main>
+  else if (page === "admin" && session && isAdmin)
+    content = (
+      <AdminDashboard
+        session={session}
+        bookings={bookings}
+        services={services}
+        onReloadBookings={reloadBookings}
+        onBackToSite={() => navigate("home")}
+        onLogout={logout}
+        notify={notify}
+      />
     );
   else content = <HomePage navigate={navigate} pickService={pickService} />;
 
+  const showChrome = !(page === "admin" && session && isAdmin);
+
   return (
     <div className="app-shell">
-      {page !== "admin" && <Header page={page} navigate={navigate} session={session} isAdmin={isAdmin} />}
+      {showChrome && <Header page={page} navigate={navigate} session={session} isAdmin={isAdmin} />}
       {content}
-      {page !== "admin" && <Footer navigate={navigate} />}
+      {showChrome && <Footer navigate={navigate} />}
       {toast && (
         <div className={toast.error ? "toast toast-error" : "toast"} role="status">
           {toast.message}

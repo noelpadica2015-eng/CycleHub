@@ -353,7 +353,57 @@ input, select, textarea { width: 100%; padding: 12px 13px; border: 1px solid var
 .google-pill { display: inline-block; margin-top: 6px; padding: 3px 9px; border-radius: 20px; color: var(--green-800); background: var(--mist); font-size: .72rem; font-weight: 800; }
 .mobile-auth-link { display: none; }
 @media (max-width: 720px) { .mobile-auth-link { display: block; } }
-.admin-table { margin-block: 16px; padding: 20px; border-radius: 12px; background: white; }
-.admin-table .table-row, .admin-table .table-head { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.admin-nav-pill { color: var(--lime) !important; background: rgba(142,230,83,.12) !important; }
+.admin-nav-pill:hover, .admin-nav-pill.active { background: rgba(142,230,83,.22) !important; color: white !important; }
+.admin-sidebar { display: flex; flex-direction: column; }
+.admin-nav-list { display: grid; gap: 4px; }
+.admin-nav-list button { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 11px 13px; border: 0; border-radius: 8px; color: #c6d8ce; background: transparent; text-align: left; font-weight: 700; }
+.admin-nav-list button:hover { background: rgba(255,255,255,.07); color: white; }
+.admin-nav-list button.selected { color: white; background: rgba(142,230,83,.18); }
+.nav-count { display: inline-grid; min-width: 22px; height: 22px; padding-inline: 6px; place-items: center; border-radius: 20px; background: rgba(255,255,255,.12); color: var(--lime); font-size: .72rem; font-weight: 900; }
+.admin-sidebar-foot { margin-top: auto; display: grid; gap: 8px; padding-top: 20px; border-top: 1px solid rgba(255,255,255,.1); }
+.admin-sidebar-foot .btn { position: static; }
+.admin-signed-in { margin: 0 0 4px; color: #9fb8aa; font-size: .76rem; word-break: break-all; }
+.admin-signout { color: #d5e4dc; }
+.admin-signout:hover { color: white; background: rgba(255,255,255,.08); }
+.admin-mobile-bar { display: none; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
+.admin-mobile-bar button { padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: white; color: var(--green-900); font-size: .82rem; font-weight: 800; }
+.admin-mobile-bar button.selected { border-color: var(--green-600); background: var(--green-950); color: white; }
+.admin-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.admin-section-head h2 { font-size: 1.35rem; }
+.admin-toolbar { display: grid; grid-template-columns: 1fr 220px; gap: 12px; margin: 22px 0 12px; }
+.admin-form-card { margin: 20px 0; padding: 24px; border: 1px solid var(--line); border-radius: 14px; background: white; box-shadow: 0 10px 28px rgba(7,66,45,.07); }
+.admin-form-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+.admin-form-grid label { display: grid; gap: 6px; color: var(--muted); font-size: .82rem; font-weight: 800; }
+.admin-table { margin-block: 12px 16px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 12px; background: white; overflow-x: auto; }
+.admin-grid-row { display: grid; grid-template-columns: 1.35fr 1.3fr 1fr 150px 150px; gap: 14px; align-items: center; padding: 12px 6px; border-bottom: 1px solid var(--line); font-size: .86rem; min-width: 760px; }
+.admin-grid-row.compact { grid-template-columns: 1.4fr 1.35fr 1fr 160px; min-width: 640px; }
+.admin-users-row { display: grid; grid-template-columns: 1.4fr 1.5fr 110px 1fr; gap: 14px; align-items: center; padding: 12px 6px; border-bottom: 1px solid var(--line); font-size: .86rem; min-width: 660px; }
+.admin-users-row.admin-users-manage { grid-template-columns: 1.35fr 1.4fr 110px 1fr 130px; min-width: 760px; }
+.admin-grid-head { color: var(--muted); background: var(--mist); border-radius: 8px; padding: 10px 8px; font-size: .74rem; font-weight: 900; text-transform: uppercase; letter-spacing: .04em; border-bottom: 0; }
+.admin-sub { display: block; margin-top: 2px; color: var(--muted); font-size: .76rem; }
+.admin-empty { margin: 16px 0 4px; color: var(--muted); text-align: center; }
+.admin-user-cell { display: flex; align-items: center; gap: 10px; }
+.admin-avatar { display: grid; flex-shrink: 0; width: 38px; height: 38px; place-items: center; overflow: hidden; border-radius: 50%; background: var(--green-950); color: var(--lime); font: 900 .8rem "Nunito"; }
+.admin-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.role-badge { display: inline-flex; padding: 4px 10px; border-radius: 20px; font: 900 .7rem "Nunito"; letter-spacing: .03em; }
+.role-admin { color: var(--green-950); background: var(--lime); }
+.role-customer { color: var(--green-800); background: var(--mist); }
+.status-select { padding: 7px 10px; border-radius: 8px; font-size: .8rem; font-weight: 800; }
+.status-pending { border-color: #fde68a; background: #fffbeb; color: #92400e; }
+.status-confirmed { border-color: #bfdbfe; background: #eff6ff; color: #1e40af; }
+.status-completed { border-color: #bbf7d0; background: #f0fdf4; color: #166534; }
+.status-cancelled { border-color: #fecaca; background: #fef2f2; color: #991b1b; }
+.admin-row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.btn-inline { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: white; color: var(--green-900); font-size: .76rem; font-weight: 800; }
+.btn-inline:hover:not(:disabled) { border-color: var(--green-600); background: var(--mist); }
+.btn-inline-danger { color: #b91c1c; border-color: #fecaca; }
+.btn-inline-danger:hover:not(:disabled) { background: #fef2f2; border-color: #b91c1c; }
 .admin-main { overflow-x: auto; }
-@media (max-width: 860px) { .admin-shell { grid-template-columns: 1fr; } .admin-sidebar { position: static; height: auto; } .admin-table .table-row, .admin-table .table-head { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 950px) {
+  .admin-shell { grid-template-columns: 1fr; }
+  .admin-sidebar { display: none; }
+  .admin-mobile-bar { display: flex; }
+  .admin-toolbar { grid-template-columns: 1fr; }
+  .admin-form-grid { grid-template-columns: 1fr; }
+}

@@ -1,0 +1,764 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { Session } from "@supabase/supabase-js";
+import { supabase } from "../lib/supabase";
+
+export type AdminBooking = {
+  id: number;
+  user_id: string;
+  service: string;
+  price: number;
+  booking_date: string;
+  booking_time: string;
+  bike_type: string | null;
+  status: string;
+  created_at: string;
+};
+
+export type AdminProfile = {
+  id: string;
+  email: string | null;
+  full_name: string | null;
+  phone: string | null;
+  avatar_url: string | null;
+  role: "customer" | "admin";
+  created_at: string;
+};
+
+type ServiceOption = {
+  name: string;
+  price: number;
+  copy: string;
+};
+
+type AdminTab = "Overview" | "Bookings" | "Users";
+
+type BookingFormState = {
+  id: number | null;
+  user_id: string;
+  service: string;
+  price: string;
+  booking_date: string;
+  booking_time: string;
+  bike_type: string;
+  status: string;
+};
+
+const BOOKING_STATUSES = ["pending", "confirmed", "completed", "cancelled"] as const;
+const TIME_SLOTS = ["9:00 AM", "10:00 AM", "1:30 PM", "3:00 PM"] as const;
+
+const statusLabel = (s: string) => s.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+const peso = (value: number) => `₱${Number(value).toLocaleString("en-PH")}`;
+const fmtDate = (d: string) =>
+  new Date(d).toLocaleString("en-PH", { dateStyle: "medium", timeStyle: "short" });
+
+function UserAvatar({ profile }: { profile: Pick<AdminProfile, "full_name" | "email" | "avatar_url"> }) {
+  const [failed, setFailed] = useState(false);
+  const label = profile.full_name || profile.email || "U";
+  const initials = label
+    .split(" ")
+    .filter(Boolean)
+    .map((s) => s[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+
+  return (
+    <div className="admin-avatar" aria-hidden="true">
+      {profile.avatar_url && !failed ? (
+        <img
+          src={profile.avatar_url}
+          alt={label}
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        initials
+      )}
+    </div>
+  );
+}
+
+export default function AdminDashboard({
+  session,
+  bookings,
+  services,
+  onReloadBookings,
+  onBackToSite,
+  onLogout,
+  notify,
+}: {
+  session: Session;
+  bookings: AdminBooking[];
+  services: readonly ServiceOption[];
+  onReloadBookings: () => Promise<void>;
+  onBackToSite: () => void;
+  onLogout: () => void;
+  notify: (message: string, error?: boolean) => void;
+}) {
+  const [tab, setTab] = useState<AdminTab>("Overview");
+  const [users, setUsers] = useState<AdminProfile[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  // Filters
+  const [bookingSearch, setBookingSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [userSearch, setUserSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState<string>("all");
+
+  // Booking add/edit form & delete confirm
+  const [formOpen, setFormOpen] = useState(false);
+  const [savingForm, setSavingForm] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [form, setForm] = useState<BookingFormState>(() => ({
+    id: null,
+    user_id: session.user.id,
+    service: services[0]?.name ?? "Basic Tune-Up",
+    price: String(services[0]?.price ?? 500),
+    booking_date: new Date().toISOString().slice(0, 10),
+    booking_time: TIME_SLOTS[1],
+    bike_type: "",
+    status: "pending",
+  }));
+
+  const loadUsers = useCallback(async () => {
+    setLoadingUsers(true);
+    const { data, error } = await supabase
+      .from("profiles")
+      .select("id, email, full_name, phone, avatar_url, role, created_at")
+      .order("created_at", { ascending: false });
+    setLoadingUsers(false);
+    if (error) {
+      notify(error.message, true);
+      return;
+    }
+    setUsers(
+      ((data ?? []) as AdminProfile[]).map((u) => ({
+        ...u,
+        role: u.role === "admin" ? "admin" : "customer",
+      }))
+    );
+  }, [notify]);
+
+  useEffect(() => {
+    loadUsers();
+  }, [loadUsers]);
+
+  const usersById = useMemo(() => {
+    const map = new Map<string, AdminProfile>();
+    for (const u of users) map.set(u.id, u);
+    return map;
+  }, [users]);
+
+  const stats = useMemo(() => {
+    const completedRevenue = bookings
+      .filter((b) => b.status === "completed")
+      .reduce((sum, b) => sum + Number(b.price), 0);
+    const pending = bookings.filter((b) => b.status === "pending").length;
+    const confirmed = bookings.filter((b) => b.status === "confirmed").length;
+    const completed = bookings.filter((b) => b.status === "completed").length;
+    const cancelled = bookings.filter((b) => b.status === "cancelled").length;
+    const admins = users.filter((u) => u.role === "admin").length;
+    return {
+      totalUsers: users.length,
+      admins,
+      customers: users.length - admins,
+      totalBookings: bookings.length,
+      pending,
+      confirmed,
+      completed,
+      cancelled,
+      completedRevenue,
+    };
+  }, [bookings, users]);
+
+  const filteredBookings = useMemo(() => {
+    const q = bookingSearch.trim().toLowerCase();
+    return bookings.filter((b) => {
+      if (statusFilter !== "all" && b.status !== statusFilter) return false;
+      if (!q) return true;
+      const owner = usersById.get(b.user_id);
+      const haystack = [
+        String(b.id),
+        b.service,
+        b.bike_type ?? "",
+        b.booking_date,
+        b.booking_time,
+        b.status,
+        owner?.full_name ?? "",
+        owner?.email ?? "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [bookings, bookingSearch, statusFilter, usersById]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return users.filter((u) => {
+      if (roleFilter !== "all" && u.role !== roleFilter) return false;
+      if (!q) return true;
+      const haystack = [u.full_name ?? "", u.email ?? "", u.phone ?? "", u.role].join(" ").toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [users, userSearch, roleFilter]);
+
+  const openAddBooking = () => {
+    const defaultService = services[0] ?? { name: "Basic Tune-Up", price: 500 };
+    setForm({
+      id: null,
+      user_id: users[0]?.id ?? session.user.id,
+      service: defaultService.name,
+      price: String(defaultService.price),
+      booking_date: new Date().toISOString().slice(0, 10),
+      booking_time: TIME_SLOTS[1],
+      bike_type: "",
+      status: "pending",
+    });
+    setFormOpen(true);
+    setTab("Bookings");
+  };
+
+  const openEditBooking = (b: AdminBooking) => {
+    setForm({
+      id: b.id,
+      user_id: b.user_id,
+      service: b.service,
+      price: String(b.price),
+      booking_date: b.booking_date,
+      booking_time: b.booking_time,
+      bike_type: b.bike_type ?? "",
+      status: b.status,
+    });
+    setFormOpen(true);
+    setTab("Bookings");
+  };
+
+  const handleServiceSelect = (serviceName: string) => {
+    const preset = services.find((s) => s.name === serviceName);
+    setForm((prev) => ({
+      ...prev,
+      service: serviceName,
+      price: preset ? String(preset.price) : prev.price,
+    }));
+  };
+
+  const saveBooking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const numericPrice = Number(form.price);
+    if (!form.user_id) return notify("Select a registered customer", true);
+    if (!form.service.trim()) return notify("Enter a service name", true);
+    if (!Number.isFinite(numericPrice) || numericPrice < 0) return notify("Enter a valid price", true);
+    if (!form.booking_date) return notify("Choose a booking date", true);
+
+    setSavingForm(true);
+    const payload = {
+      user_id: form.user_id,
+      service: form.service.trim(),
+      price: numericPrice,
+      booking_date: form.booking_date,
+      booking_time: form.booking_time,
+      bike_type: form.bike_type.trim() || null,
+      status: form.status,
+    };
+
+    const { error } =
+      form.id === null
+        ? await supabase.from("service_bookings").insert(payload)
+        : await supabase.from("service_bookings").update(payload).eq("id", form.id);
+
+    setSavingForm(false);
+    if (error) {
+      notify(error.message, true);
+      return;
+    }
+
+    notify(form.id === null ? "Booking created" : `Booking #${form.id} updated`);
+    setFormOpen(false);
+    await onReloadBookings();
+  };
+
+  const updateBookingStatus = async (b: AdminBooking, status: string) => {
+    setBusyId(`booking-${b.id}`);
+    const { error } = await supabase.from("service_bookings").update({ status }).eq("id", b.id);
+    setBusyId(null);
+    if (error) notify(error.message, true);
+    else {
+      notify(`Booking #${b.id} → ${statusLabel(status)}`);
+      await onReloadBookings();
+    }
+  };
+
+  const deleteBooking = async (id: number) => {
+    setBusyId(`delete-${id}`);
+    const { error } = await supabase.from("service_bookings").delete().eq("id", id);
+    setBusyId(null);
+    setConfirmDeleteId(null);
+    if (error) notify(error.message, true);
+    else {
+      notify(`Booking #${id} deleted`);
+      await onReloadBookings();
+    }
+  };
+
+  const toggleUserRole = async (user: AdminProfile) => {
+    if (user.id === session.user.id) {
+      notify("You cannot remove your own admin access", true);
+      return;
+    }
+    const nextRole = user.role === "admin" ? "customer" : "admin";
+    setBusyId(`user-${user.id}`);
+    const { error } = await supabase
+      .from("profiles")
+      .update({ role: nextRole, updated_at: new Date().toISOString() })
+      .eq("id", user.id);
+    setBusyId(null);
+    if (error) {
+      notify(error.message, true);
+      return;
+    }
+    setUsers((prev) => prev.map((u) => (u.id === user.id ? { ...u, role: nextRole } : u)));
+    notify(`${user.full_name || user.email || "User"} is now ${nextRole}`);
+  };
+
+  const renderBookingsRows = (rows: AdminBooking[], compact = false) => (
+    <section className="admin-table">
+      <div className={compact ? "admin-grid-row admin-grid-head compact" : "admin-grid-row admin-grid-head"}>
+        <span>Service</span>
+        <span>Customer</span>
+        <span>Schedule</span>
+        <span>Status</span>
+        {!compact && <span>Actions</span>}
+      </div>
+      {rows.map((b) => {
+        const owner = usersById.get(b.user_id);
+        return (
+          <div className={compact ? "admin-grid-row compact" : "admin-grid-row"} key={b.id}>
+            <div>
+              <strong>
+                #{b.id} · {b.service}
+              </strong>
+              <small className="admin-sub">
+                {peso(b.price)} {b.bike_type ? `· ${b.bike_type}` : ""}
+              </small>
+            </div>
+            <div>
+              <strong>{owner?.full_name || "Customer"}</strong>
+              <small className="admin-sub">{owner?.email || b.user_id.slice(0, 8)}</small>
+            </div>
+            <div>
+              <strong>{b.booking_date}</strong>
+              <small className="admin-sub">{b.booking_time}</small>
+            </div>
+            <div>
+              <select
+                aria-label={`Status for booking #${b.id}`}
+                value={b.status}
+                disabled={busyId === `booking-${b.id}`}
+                onChange={(e) => updateBookingStatus(b, e.target.value)}
+                className={`status-select status-${b.status}`}
+              >
+                {BOOKING_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {statusLabel(s)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {!compact && (
+              <div className="admin-row-actions">
+                <button className="btn-inline" type="button" onClick={() => openEditBooking(b)}>
+                  Edit
+                </button>
+                {confirmDeleteId === b.id ? (
+                  <>
+                    <button
+                      className="btn-inline btn-inline-danger"
+                      type="button"
+                      disabled={busyId === `delete-${b.id}`}
+                      onClick={() => deleteBooking(b.id)}
+                    >
+                      {busyId === `delete-${b.id}` ? "Deleting…" : "Confirm"}
+                    </button>
+                    <button className="btn-inline" type="button" onClick={() => setConfirmDeleteId(null)}>
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    className="btn-inline btn-inline-danger"
+                    type="button"
+                    onClick={() => setConfirmDeleteId(b.id)}
+                  >
+                    Delete
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {!rows.length && <p className="admin-empty">No matching bookings found.</p>}
+    </section>
+  );
+
+  return (
+    <div className="admin-shell">
+      <aside className="admin-sidebar">
+        <button className="logo" onClick={onBackToSite} aria-label="CycleHub home">
+          <span className="logo-mark">CH</span>
+          <span>CYCLEHUB</span>
+        </button>
+        <small>ADMIN DASHBOARD</small>
+        <div className="admin-nav-list">
+          {(["Overview", "Bookings", "Users"] as const).map((item) => (
+            <button
+              key={item}
+              type="button"
+              className={item === tab ? "selected" : ""}
+              onClick={() => setTab(item)}
+            >
+              <span>{item}</span>
+              {item === "Bookings" && <span className="nav-count">{stats.totalBookings}</span>}
+              {item === "Users" && <span className="nav-count">{stats.totalUsers}</span>}
+            </button>
+          ))}
+        </div>
+        <div className="admin-sidebar-foot">
+          <p className="admin-signed-in">{session.user.email}</p>
+          <button className="btn btn-secondary full" type="button" onClick={onBackToSite}>
+            Back to Site
+          </button>
+          <button className="btn btn-ghost admin-signout full" type="button" onClick={onLogout}>
+            Sign Out
+          </button>
+        </div>
+      </aside>
+
+      <main className="admin-main">
+        <div className="admin-mobile-bar">
+          {(["Overview", "Bookings", "Users"] as const).map((item) => (
+            <button
+              key={item}
+              type="button"
+              className={item === tab ? "selected" : ""}
+              onClick={() => setTab(item)}
+            >
+              {item}
+            </button>
+          ))}
+          <button type="button" onClick={onBackToSite}>
+            Site
+          </button>
+        </div>
+
+        <div className="admin-top">
+          <div>
+            <span className="eyebrow">PROTECTED ADMIN PANEL</span>
+            <h1>{tab}</h1>
+          </div>
+          <div className="button-row">
+            <button className="btn btn-primary" type="button" onClick={openAddBooking}>
+              + Add Booking
+            </button>
+            <button
+              className="btn btn-secondary"
+              type="button"
+              onClick={() => {
+                onReloadBookings();
+                loadUsers();
+                notify("Dashboard refreshed");
+              }}
+            >
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        {tab === "Overview" && (
+          <>
+            <div className="kpi-grid">
+              <article>
+                <small>Registered Users</small>
+                <strong>{stats.totalUsers}</strong>
+                <span>
+                  {stats.admins} admin{stats.admins === 1 ? "" : "s"} · {stats.customers} customer
+                  {stats.customers === 1 ? "" : "s"}
+                </span>
+              </article>
+              <article>
+                <small>Total Bookings</small>
+                <strong>{stats.totalBookings}</strong>
+                <span>{stats.confirmed} confirmed</span>
+              </article>
+              <article>
+                <small>Pending Approval</small>
+                <strong>{stats.pending}</strong>
+                <span>{stats.completed} completed</span>
+              </article>
+              <article>
+                <small>Completed Revenue</small>
+                <strong>{peso(stats.completedRevenue)}</strong>
+                <span>{stats.cancelled} cancelled</span>
+              </article>
+            </div>
+
+            <div className="admin-section-head">
+              <h2>Recent bookings</h2>
+              <button className="btn btn-ghost" type="button" onClick={() => setTab("Bookings")}>
+                Manage all bookings →
+              </button>
+            </div>
+            {renderBookingsRows(bookings.slice(0, 5), true)}
+
+            <div className="admin-section-head" style={{ marginTop: 28 }}>
+              <h2>Newest Google users</h2>
+              <button className="btn btn-ghost" type="button" onClick={() => setTab("Users")}>
+                Manage all users →
+              </button>
+            </div>
+            <section className="admin-table">
+              <div className="admin-users-row admin-grid-head">
+                <span>User</span>
+                <span>Email</span>
+                <span>Role</span>
+                <span>Joined</span>
+              </div>
+              {users.slice(0, 5).map((u) => (
+                <div className="admin-users-row" key={u.id}>
+                  <div className="admin-user-cell">
+                    <UserAvatar profile={u} />
+                    <div>
+                      <strong>{u.full_name || "—"}</strong>
+                      <small className="admin-sub">{u.phone || "No phone"}</small>
+                    </div>
+                  </div>
+                  <span>{u.email || "—"}</span>
+                  <span>
+                    <span className={`role-badge role-${u.role}`}>{statusLabel(u.role)}</span>
+                  </span>
+                  <span>{fmtDate(u.created_at)}</span>
+                </div>
+              ))}
+              {!loadingUsers && !users.length && <p className="admin-empty">No users registered yet.</p>}
+            </section>
+          </>
+        )}
+
+        {tab === "Bookings" && (
+          <>
+            {formOpen && (
+              <form className="admin-form-card" onSubmit={saveBooking}>
+                <div className="admin-section-head" style={{ marginBottom: 16 }}>
+                  <h2>{form.id === null ? "Add Booking" : `Edit Booking #${form.id}`}</h2>
+                  <button className="btn btn-ghost" type="button" onClick={() => setFormOpen(false)}>
+                    Close
+                  </button>
+                </div>
+                <div className="admin-form-grid">
+                  <label>
+                    Customer
+                    <select
+                      value={form.user_id}
+                      onChange={(e) => setForm({ ...form, user_id: e.target.value })}
+                      required
+                    >
+                      {users.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.full_name || u.email || u.id} {u.email ? `(${u.email})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Service Preset
+                    <select
+                      value={services.some((s) => s.name === form.service) ? form.service : "__custom__"}
+                      onChange={(e) => {
+                        if (e.target.value !== "__custom__") handleServiceSelect(e.target.value);
+                      }}
+                    >
+                      {services.map((s) => (
+                        <option key={s.name} value={s.name}>
+                          {s.name} ({peso(s.price)})
+                        </option>
+                      ))}
+                      <option value="__custom__">Custom service</option>
+                    </select>
+                  </label>
+                  <label>
+                    Service Name
+                    <input
+                      value={form.service}
+                      onChange={(e) => setForm({ ...form, service: e.target.value })}
+                      required
+                    />
+                  </label>
+                  <label>
+                    Price (₱)
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={form.price}
+                      onChange={(e) => setForm({ ...form, price: e.target.value })}
+                      required
+                    />
+                  </label>
+                  <label>
+                    Date
+                    <input
+                      type="date"
+                      value={form.booking_date}
+                      onChange={(e) => setForm({ ...form, booking_date: e.target.value })}
+                      required
+                    />
+                  </label>
+                  <label>
+                    Time Slot
+                    <select
+                      value={form.booking_time}
+                      onChange={(e) => setForm({ ...form, booking_time: e.target.value })}
+                    >
+                      {TIME_SLOTS.map((slot) => (
+                        <option key={slot} value={slot}>
+                          {slot}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Bike Type
+                    <input
+                      value={form.bike_type}
+                      onChange={(e) => setForm({ ...form, bike_type: e.target.value })}
+                      placeholder="e.g. Mountain bike"
+                    />
+                  </label>
+                  <label>
+                    Status
+                    <select
+                      value={form.status}
+                      onChange={(e) => setForm({ ...form, status: e.target.value })}
+                    >
+                      {BOOKING_STATUSES.map((s) => (
+                        <option key={s} value={s}>
+                          {statusLabel(s)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <div className="button-row" style={{ marginTop: 18 }}>
+                  <button className="btn btn-primary" type="submit" disabled={savingForm}>
+                    {savingForm ? "Saving…" : form.id === null ? "Create Booking" : "Save Changes"}
+                  </button>
+                  <button className="btn btn-secondary" type="button" onClick={() => setFormOpen(false)}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="admin-toolbar">
+              <input
+                type="search"
+                value={bookingSearch}
+                onChange={(e) => setBookingSearch(e.target.value)}
+                placeholder="Search by booking #, customer, service, or bike…"
+                aria-label="Search bookings"
+              />
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                aria-label="Filter bookings by status"
+              >
+                <option value="all">All statuses ({bookings.length})</option>
+                {BOOKING_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {statusLabel(s)} ({bookings.filter((b) => b.status === s).length})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {renderBookingsRows(filteredBookings)}
+          </>
+        )}
+
+        {tab === "Users" && (
+          <>
+            <div className="admin-toolbar">
+              <input
+                type="search"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search users by name, email, or phone…"
+                aria-label="Search users"
+              />
+              <select
+                value={roleFilter}
+                onChange={(e) => setRoleFilter(e.target.value)}
+                aria-label="Filter users by role"
+              >
+                <option value="all">All roles ({users.length})</option>
+                <option value="admin">Admins ({stats.admins})</option>
+                <option value="customer">Customers ({stats.customers})</option>
+              </select>
+            </div>
+
+            <section className="admin-table">
+              <div className="admin-users-row admin-users-manage admin-grid-head">
+                <span>User</span>
+                <span>Email</span>
+                <span>Role</span>
+                <span>Joined</span>
+                <span>Access</span>
+              </div>
+              {filteredUsers.map((u) => {
+                const isSelf = u.id === session.user.id;
+                return (
+                  <div className="admin-users-row admin-users-manage" key={u.id}>
+                    <div className="admin-user-cell">
+                      <UserAvatar profile={u} />
+                      <div>
+                        <strong>{u.full_name || "—"}</strong>
+                        <small className="admin-sub">{u.phone || "No phone"}</small>
+                      </div>
+                    </div>
+                    <span>{u.email || "—"}</span>
+                    <span>
+                      <span className={`role-badge role-${u.role}`}>{statusLabel(u.role)}</span>
+                    </span>
+                    <span>{fmtDate(u.created_at)}</span>
+                    <div>
+                      {isSelf ? (
+                        <span className="admin-sub">Current admin</span>
+                      ) : (
+                        <button
+                          className="btn-inline"
+                          type="button"
+                          disabled={busyId === `user-${u.id}`}
+                          onClick={() => toggleUserRole(u)}
+                        >
+                          {busyId === `user-${u.id}`
+                            ? "Updating…"
+                            : u.role === "admin"
+                              ? "Set Customer"
+                              : "Make Admin"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+              {loadingUsers && <p className="admin-empty">Loading users…</p>}
+              {!loadingUsers && !filteredUsers.length && <p className="admin-empty">No matching users found.</p>}
+            </section>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
