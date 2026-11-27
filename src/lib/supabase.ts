@@ -1,11 +1,21 @@
 import { createClient } from "@supabase/supabase-js";
 
-const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+const supabaseKey =
+  import.meta.env.VITE_SUPABASE_ANON_KEY ||
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
-export const isConfigured = Boolean(url && key);
+export const isConfigured = Boolean(supabaseUrl && supabaseKey);
 
-// Only the public/publishable key is ever used in the browser.
-export const supabase = createClient(url ?? "https://placeholder.supabase.co", key ?? "placeholder-key", {
-  auth: { persistSession: true, autoRefreshToken: true },
-});
+// Only the public/publishable/anon key is ever used in the browser.
+export const supabase = createClient(
+  supabaseUrl || "https://placeholder.supabase.co",
+  supabaseKey || "placeholder-key",
+  {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+    },
+  }
+);
