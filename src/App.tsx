@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import AdminDashboard from "./components/AdminDashboard";
+import NotificationBell, { type AppNotification } from "./components/NotificationBell";
 import Deck from "./Deck";
 import { isConfigured, supabase } from "./lib/supabase";
 
@@ -11,6 +12,7 @@ const toPage = (v: string | null): Page => ((PAGES as readonly string[]).include
 type Booking = {
   id: number;
   user_id: string;
+  customer_email?: string | null;
   service: string;
   price: number;
   booking_date: string;
@@ -105,25 +107,34 @@ function Header({
   navigate,
   session,
   isAdmin,
+  notifications,
+  onMarkRead,
+  onMarkAllRead,
 }: {
   page: Page;
   navigate: (p: Page) => void;
   session: Session | null;
   isAdmin: boolean;
+  notifications: AppNotification[];
+  onMarkRead: (id: number) => Promise<void>;
+  onMarkAllRead: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
-  const links: [Page, string][] = [
-    ["home", "Home"],
-    ["services", "Services"],
-    ["bookings", "Bookings"],
-  ];
+  const links: [Page, string][] = session
+    ? [
+        ["home", "Home"],
+        ["services", "Services"],
+        ["bookings", "Your Bookings"],
+      ]
+    : [
+        ["home", "Home"],
+        ["services", "Services"],
+      ];
+
   return (
     <header className="site-header">
       <div className="container header-inner">
         <Logo onClick={() => navigate("home")} />
-        <button className="mobile-menu" onClick={() => setOpen(!open)} aria-label="Toggle navigation">
-          MENU
-        </button>
         <nav className={open ? "main-nav open" : "main-nav"} aria-label="Main navigation">
           {links.map(([target, label]) => (
             <button
@@ -158,9 +169,22 @@ function Header({
             {session ? "My Account" : "Sign In"}
           </button>
         </nav>
-        <div className="header-actions">
-          <button onClick={() => navigate(session ? "account" : "login")} aria-label="Account">
-            {session ? "ACCOUNT" : "SIGN IN"}
+        <div className="header-right">
+          {session && (
+            <NotificationBell
+              notifications={notifications}
+              onMarkRead={onMarkRead}
+              onMarkAllRead={onMarkAllRead}
+              onOpenBooking={() => navigate("bookings")}
+            />
+          )}
+          <div className="header-actions">
+            <button onClick={() => navigate(session ? "account" : "login")} aria-label="Account">
+              {session ? "ACCOUNT" : "SIGN IN"}
+            </button>
+          </div>
+          <button className="mobile-menu" onClick={() => setOpen(!open)} aria-label="Toggle navigation">
+            MENU
           </button>
         </div>
       </div>
@@ -182,7 +206,7 @@ function Footer({ navigate }: { navigate: (p: Page) => void }) {
         </div>
         <div>
           <strong>Support</strong>
-          <button onClick={() => navigate("bookings")}>My Bookings</button>
+          <button onClick={() => navigate("bookings")}>Your Bookings</button>
           <button onClick={() => navigate("account")}>My Account</button>
         </div>
         <div>
@@ -216,7 +240,7 @@ function HomePage({ navigate, pickService }: { navigate: (p: Page) => void; pick
           <div className="button-row">
             <Button onClick={() => navigate("services")}>Book a Service</Button>
             <Button variant="secondary" onClick={() => navigate("bookings")}>
-              My Bookings
+              Your Bookings
             </Button>
           </div>
         </div>
@@ -304,7 +328,7 @@ function ServicesPage({
   session: Session | null;
   navigate: (p: Page) => void;
   preselect: string;
-  onBooked: () => void;
+  onBooked: () => Promise<void>;
 }) {
   const [selected, setSelected] = useState<(typeof services)[number]>(
     services.find((s) => s.name === preselect) ?? services[0]
@@ -327,18 +351,22 @@ function ServicesPage({
     setBusy(true);
     const { error } = await supabase.from("service_bookings").insert({
       user_id: session.user.id,
+      customer_email: session.user.email ?? null,
       service: selected.name,
       price: selected.price,
       booking_date: date,
       booking_time: time,
-      bike_type: bike,
+      bike_type: bike.trim() || null,
+      status: "pending",
     });
     setBusy(false);
-    if (error) notify(error.message, true);
-    else {
-      notify(`${selected.name} booked for ${date}, ${time}`);
-      onBooked();
+    if (error) {
+      notify(error.message, true);
+      return;
     }
+    await onBooked();
+    notify(`${selected.name} booked for ${date}, ${time}`);
+    navigate("bookings");
   };
 
   return (
@@ -396,7 +424,7 @@ function ServicesPage({
             <strong>{peso(selected.price)}</strong>
           </div>
           <Button className="full" disabled={busy} onClick={book}>
-            {busy ? "Booking…" : "Book Service"}
+            {busy ? "Booking…" : session ? "Book Service" : "Sign in with Google to Book"}
           </Button>
         </section>
       </main>
@@ -465,11 +493,25 @@ function BookingsPage({
   bookings,
   navigate,
   session,
+  onCancelBooking,
 }: {
   bookings: Booking[];
   navigate: (p: Page) => void;
   session: Session | null;
+  onCancelBooking: (booking: Booking) => Promise<void>;
 }) {
+  const [cancelTarget, setCancelTarget] = useState<Booking | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+
+  useEffect(() => {
+    if (!cancelTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !cancelling) setCancelTarget(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cancelTarget, cancelling]);
+
   if (!session) {
     return (
       <main className="section container empty-state">
@@ -479,45 +521,108 @@ function BookingsPage({
       </main>
     );
   }
+
   if (!bookings.length) {
     return (
       <main className="section container empty-state">
         <span className="empty-mark">BOOK</span>
         <h2>No bookings yet</h2>
-        <p>Book a service and track it here.</p>
+        <p>Book a service and track its live confirmation status here.</p>
         <Button onClick={() => navigate("services")}>Book a service</Button>
       </main>
     );
   }
+
+  const confirmCancel = async () => {
+    if (!cancelTarget) return;
+    setCancelling(true);
+    await onCancelBooking(cancelTarget);
+    setCancelling(false);
+    setCancelTarget(null);
+  };
+
   return (
     <main className="section container narrow">
-      <span className="eyebrow">SERVICE BOOKINGS</span>
-      <h1>Your bookings</h1>
-      {bookings.map((b) => (
-        <div key={b.id} className="tracking-card" style={{ marginBlock: 24 }}>
-          <div className="tracking-head">
-            <div>
-              <small>
-                BOOKING #{b.id} · {b.booking_date} · {b.booking_time}
-              </small>
-              <h2>{b.service}</h2>
+      <div className="section-heading">
+        <div>
+          <span className="eyebrow">SERVICE BOOKINGS</span>
+          <h1>Your Bookings</h1>
+        </div>
+        <Button onClick={() => navigate("services")}>+ Book Another Service</Button>
+      </div>
+
+      {bookings.map((b) => {
+        const canCancel = b.status === "pending" || b.status === "confirmed";
+        return (
+          <div key={b.id} className="tracking-card" style={{ marginBlock: 20 }}>
+            <div className="tracking-head">
+              <div>
+                <small>
+                  BOOKING #{b.id} · {b.booking_date} · {b.booking_time}
+                </small>
+                <h2>{b.service}</h2>
+              </div>
+              <span className={`status status-badge-${b.status}`}>{statusLabel(b.status)}</span>
             </div>
-            <span className="status">{statusLabel(b.status)}</span>
+            <div className="order-products">
+              <div>
+                <span>
+                  <strong>{b.bike_type || "Standard Bike"}</strong>
+                  <small>Booked {fmtDate(b.created_at)}</small>
+                </span>
+                <strong>{peso(b.price)}</strong>
+              </div>
+            </div>
+            <div className="booking-card-foot">
+              <small className="booking-status-hint">
+                {b.status === "pending" && "Awaiting confirmation from CycleHub."}
+                {b.status === "confirmed" && "Confirmed! Bring your bike at your scheduled slot."}
+                {b.status === "completed" && "Service completed. Enjoy your ride!"}
+                {b.status === "cancelled" && "This booking has been cancelled."}
+              </small>
+              {canCancel && (
+                <button
+                  type="button"
+                  className="btn btn-cancel-outline"
+                  onClick={() => setCancelTarget(b)}
+                >
+                  Cancel Booking
+                </button>
+              )}
+            </div>
           </div>
-          <div className="order-products">
-            <div>
-              <span>
-                <strong>{b.bike_type || "Bike"}</strong>
-                <small>Booked {fmtDate(b.created_at)}</small>
-              </span>
-              <strong>{peso(b.price)}</strong>
+        );
+      })}
+
+      {cancelTarget && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cancel-booking-title"
+          onClick={() => !cancelling && setCancelTarget(null)}
+        >
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <span className="eyebrow">CONFIRM CANCELLATION</span>
+            <h2 id="cancel-booking-title">Cancel Booking #{cancelTarget.id}?</h2>
+            <p>
+              Are you sure you want to cancel your <strong>{cancelTarget.service}</strong> scheduled for{" "}
+              <strong>
+                {cancelTarget.booking_date} at {cancelTarget.booking_time}
+              </strong>
+              ?
+            </p>
+            <div className="button-row" style={{ justifyContent: "flex-end", marginTop: 22 }}>
+              <Button variant="secondary" disabled={cancelling} onClick={() => setCancelTarget(null)}>
+                Keep Booking
+              </Button>
+              <Button variant="danger" disabled={cancelling} onClick={confirmCancel}>
+                {cancelling ? "Cancelling…" : "Yes, Cancel Booking"}
+              </Button>
             </div>
           </div>
         </div>
-      ))}
-      <Button variant="secondary" onClick={() => navigate("services")}>
-        Book Another Service
-      </Button>
+      )}
     </main>
   );
 }
@@ -611,7 +716,7 @@ function AccountPage({
         </div>
         <h3>{displayName}</h3>
         <p>{session.user.email}</p>
-        {["Profile", "My Bookings"].map((item) => (
+        {["Profile", "Your Bookings"].map((item) => (
           <button className={tab === item ? "selected" : ""} key={item} onClick={() => setTab(item)}>
             {item}
           </button>
@@ -662,7 +767,7 @@ function AccountPage({
             )}
           </div>
         )}
-        {tab === "My Bookings" &&
+        {tab === "Your Bookings" &&
           (bookings.length ? (
             bookings.map((b) => (
               <div key={b.id} className="order-row" style={{ marginBottom: 10 }}>
@@ -672,10 +777,10 @@ function AccountPage({
                     {b.booking_date} · {b.booking_time}
                   </small>
                 </span>
-                <span className="status">{statusLabel(b.status)}</span>
+                <span className={`status status-badge-${b.status}`}>{statusLabel(b.status)}</span>
                 <strong>{peso(b.price)}</strong>
                 <Button variant="secondary" onClick={() => navigate("bookings")}>
-                  View
+                  Manage
                 </Button>
               </div>
             ))
@@ -700,6 +805,7 @@ export default function App() {
   const [role, setRole] = useState<UserRole | null>(null);
   const [roleReady, setRoleReady] = useState(false);
   const [bookings, setBookings] = useState<Booking[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [preselect, setPreselect] = useState("");
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
   const uid = session?.user.id;
@@ -707,7 +813,7 @@ export default function App() {
 
   const notify: Notify = useCallback((message, error) => {
     setToast({ message, error });
-    window.setTimeout(() => setToast(null), 4000);
+    window.setTimeout(() => setToast(null), 4800);
   }, []);
 
   const navigate = useCallback((target: Page, replace = false) => {
@@ -781,12 +887,26 @@ export default function App() {
     setBookings((data ?? []).map((b: Booking) => ({ ...b, price: Number(b.price) })));
   }, [uid]);
 
+  const reloadNotifications = useCallback(async () => {
+    if (!uid) return setNotifications([]);
+    const { data, error } = await supabase
+      .from("notifications")
+      .select("*")
+      .eq("user_id", uid)
+      .order("created_at", { ascending: false })
+      .limit(30);
+    if (!error) {
+      setNotifications((data ?? []) as AppNotification[]);
+    }
+  }, [uid]);
+
   useEffect(() => {
     if (!authReady) return;
     if (!uid) {
       setRole(null);
       setRoleReady(true);
       setBookings([]);
+      setNotifications([]);
       return;
     }
 
@@ -805,22 +925,96 @@ export default function App() {
       });
 
     reloadBookings();
-    const ch = supabase
+    reloadNotifications();
+
+    const bookingsChannel = supabase
       .channel(`bookings-${uid}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "service_bookings" }, () => reloadBookings())
+      .on("postgres_changes", { event: "*", schema: "public", table: "service_bookings" }, () => {
+        reloadBookings();
+      })
       .subscribe((status) => {
         if (status === "SUBSCRIBED") reloadBookings();
       });
 
+    const notificationsChannel = supabase
+      .channel(`notifications-${uid}`)
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "notifications", filter: `user_id=eq.${uid}` },
+        (payload) => {
+          const incoming = payload.new as AppNotification;
+          setNotifications((prev) => (prev.some((n) => n.id === incoming.id) ? prev : [incoming, ...prev]));
+          notify(`${incoming.title}: ${incoming.message}`);
+          reloadBookings();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "notifications", filter: `user_id=eq.${uid}` },
+        (payload) => {
+          const updated = payload.new as AppNotification;
+          setNotifications((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+        }
+      )
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") reloadNotifications();
+      });
+
     return () => {
       active = false;
-      supabase.removeChannel(ch);
+      supabase.removeChannel(bookingsChannel);
+      supabase.removeChannel(notificationsChannel);
     };
-  }, [authReady, uid, reloadBookings]);
+  }, [authReady, uid, reloadBookings, reloadNotifications, notify]);
+
+  const cancelBooking = useCallback(
+    async (booking: Booking) => {
+      if (!uid) return;
+      const { error } = await supabase
+        .from("service_bookings")
+        .update({ status: "cancelled" })
+        .eq("id", booking.id)
+        .eq("user_id", uid);
+      if (error) {
+        notify(error.message, true);
+        return;
+      }
+      setBookings((prev) => prev.map((b) => (b.id === booking.id ? { ...b, status: "cancelled" } : b)));
+      notify(`Booking #${booking.id} cancelled`);
+      await reloadBookings();
+    },
+    [uid, notify, reloadBookings]
+  );
+
+  const markNotificationRead = useCallback(
+    async (id: number) => {
+      if (!uid) return;
+      setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
+      const { error } = await supabase
+        .from("notifications")
+        .update({ is_read: true })
+        .eq("id", id)
+        .eq("user_id", uid);
+      if (error) reloadNotifications();
+    },
+    [uid, reloadNotifications]
+  );
+
+  const markAllNotificationsRead = useCallback(async () => {
+    if (!uid) return;
+    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    const { error } = await supabase
+      .from("notifications")
+      .update({ is_read: true })
+      .eq("user_id", uid)
+      .eq("is_read", false);
+    if (error) reloadNotifications();
+  }, [uid, reloadNotifications]);
 
   const logout = async () => {
     await supabase.auth.signOut();
     setRole(null);
+    setNotifications([]);
     notify("Signed out");
     navigate("home");
   };
@@ -863,7 +1057,15 @@ export default function App() {
         onBooked={reloadBookings}
       />
     );
-  else if (page === "bookings") content = <BookingsPage bookings={mine} navigate={navigate} session={session} />;
+  else if (page === "bookings")
+    content = (
+      <BookingsPage
+        bookings={mine}
+        navigate={navigate}
+        session={session}
+        onCancelBooking={cancelBooking}
+      />
+    );
   else if (page === "login")
     content = <LoginPage notify={notify} authError={authError} onClearError={() => setAuthError(null)} />;
   else if (page === "account")
@@ -897,7 +1099,17 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      {showChrome && <Header page={page} navigate={navigate} session={session} isAdmin={isAdmin} />}
+      {showChrome && (
+        <Header
+          page={page}
+          navigate={navigate}
+          session={session}
+          isAdmin={isAdmin}
+          notifications={notifications}
+          onMarkRead={markNotificationRead}
+          onMarkAllRead={markAllNotificationsRead}
+        />
+      )}
       {content}
       {showChrome && <Footer navigate={navigate} />}
       {toast && (

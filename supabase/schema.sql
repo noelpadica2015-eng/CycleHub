@@ -1,7 +1,8 @@
--- CycleHub canonical Supabase schema (Google-only @gmail.com auth + Admin Dashboard).
+-- CycleHub canonical Supabase schema
 -- Active public tables:
 --   1. public.profiles         (registered Google users + role: 'customer' | 'admin')
---   2. public.service_bookings (bike service appointments)
+--   2. public.service_bookings (bike service appointments + customer cancel / admin workflow)
+--   3. public.notifications    (real-time website notifications triggered on booking confirmation)
 -- Safe to run in the Supabase SQL Editor on a fresh or existing project.
 
 -- 1. Profiles table linked to auth.users
@@ -39,6 +40,7 @@ end $$;
 create table if not exists public.service_bookings (
   id bigserial primary key,
   user_id uuid not null references auth.users(id) on delete cascade,
+  customer_email text,
   service text not null,
   price numeric(12, 2) not null,
   booking_date date not null,
@@ -49,9 +51,24 @@ create table if not exists public.service_bookings (
   created_at timestamptz not null default now()
 );
 
+alter table public.service_bookings add column if not exists customer_email text;
 create index if not exists service_bookings_user_id_idx on public.service_bookings(user_id);
 
--- 3. Admin helper & role self-escalation protection
+-- 3. Notifications table
+create table if not exists public.notifications (
+  id bigserial primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  booking_id bigint references public.service_bookings(id) on delete cascade,
+  title text not null,
+  message text not null,
+  is_read boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists notifications_user_id_created_idx
+  on public.notifications(user_id, created_at desc);
+
+-- 4. Admin helper & security triggers
 create or replace function public.is_admin()
 returns boolean
 language sql
@@ -86,9 +103,78 @@ create trigger trg_prevent_role_self_escalation
   before update on public.profiles
   for each row execute function public.prevent_role_self_escalation();
 
--- 4. Row Level Security
+-- Customers may ONLY cancel their own pending/confirmed bookings; cannot confirm/complete or alter fields
+create or replace function public.enforce_booking_update_permissions()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.role() = 'authenticated' and not public.is_admin() then
+    if old.user_id is distinct from auth.uid() then
+      raise exception 'Not authorized to update this booking.';
+    end if;
+
+    if new.user_id is distinct from old.user_id
+       or new.customer_email is distinct from old.customer_email
+       or new.service is distinct from old.service
+       or new.price is distinct from old.price
+       or new.booking_date is distinct from old.booking_date
+       or new.booking_time is distinct from old.booking_time
+       or new.bike_type is distinct from old.bike_type then
+      raise exception 'Customers can only change booking status to cancelled.';
+    end if;
+
+    if old.status not in ('pending', 'confirmed') or new.status <> 'cancelled' then
+      raise exception 'Customers can only cancel their own pending or confirmed bookings.';
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_enforce_booking_update_permissions on public.service_bookings;
+create trigger trg_enforce_booking_update_permissions
+  before update on public.service_bookings
+  for each row execute function public.enforce_booking_update_permissions();
+
+-- Automatically create a website notification when an admin confirms a booking
+create or replace function public.notify_on_booking_confirmed()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.status = 'confirmed' and old.status is distinct from 'confirmed' then
+    insert into public.notifications (user_id, booking_id, title, message)
+    values (
+      new.user_id,
+      new.id,
+      'Booking Accepted',
+      format(
+        'Your booking for %s on %s at %s has been confirmed by CycleHub!',
+        new.service,
+        to_char(new.booking_date, 'Mon DD, YYYY'),
+        new.booking_time
+      )
+    );
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_notify_on_booking_confirmed on public.service_bookings;
+create trigger trg_notify_on_booking_confirmed
+  after update of status on public.service_bookings
+  for each row execute function public.notify_on_booking_confirmed();
+
+-- 5. Row Level Security
 alter table public.profiles enable row level security;
 alter table public.service_bookings enable row level security;
+alter table public.notifications enable row level security;
 
 -- Profiles policies
 drop policy if exists "own profile read" on public.profiles;
@@ -120,13 +206,22 @@ drop policy if exists "own bookings insert" on public.service_bookings;
 drop policy if exists "Users and admins can insert bookings" on public.service_bookings;
 create policy "Users and admins can insert bookings"
   on public.service_bookings for insert
-  with check (user_id = auth.uid() or public.is_admin());
+  with check (
+    (user_id = auth.uid() and status = 'pending')
+    or public.is_admin()
+  );
 
 drop policy if exists "bookings read" on public.service_bookings;
 drop policy if exists "Users and admins can read bookings" on public.service_bookings;
 create policy "Users and admins can read bookings"
   on public.service_bookings for select
   using (user_id = auth.uid() or public.is_admin());
+
+drop policy if exists "Users can cancel own bookings" on public.service_bookings;
+create policy "Users can cancel own bookings"
+  on public.service_bookings for update
+  using (user_id = auth.uid() and status in ('pending', 'confirmed'))
+  with check (user_id = auth.uid() and status = 'cancelled');
 
 drop policy if exists "admin update bookings" on public.service_bookings;
 drop policy if exists "Admins can update bookings" on public.service_bookings;
@@ -140,7 +235,19 @@ create policy "Admins can delete bookings"
   on public.service_bookings for delete
   using (public.is_admin());
 
--- Realtime updates for bookings
+-- Notifications policies
+drop policy if exists "Users can view own notifications" on public.notifications;
+create policy "Users can view own notifications"
+  on public.notifications for select
+  using (user_id = auth.uid());
+
+drop policy if exists "Users can mark own notifications read" on public.notifications;
+create policy "Users can mark own notifications read"
+  on public.notifications for update
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+-- Realtime publications
 do $$
 begin
   alter publication supabase_realtime add table public.service_bookings;
@@ -148,7 +255,14 @@ exception
   when duplicate_object then null;
 end $$;
 
--- 5. Auto-create/update profile when a Google user signs up
+do $$
+begin
+  alter publication supabase_realtime add table public.notifications;
+exception
+  when duplicate_object then null;
+end $$;
+
+-- 6. Auto-create/update profile when a Google user signs up
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
@@ -178,7 +292,7 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
 
--- 6. Before User Created Auth Hook: allow strictly @gmail.com emails
+-- 7. Before User Created Auth Hook: allow strictly @gmail.com emails
 create or replace function public.hook_restrict_gmail_only(event jsonb)
 returns jsonb
 language plpgsql
@@ -204,6 +318,3 @@ $$;
 grant usage on schema public to supabase_auth_admin;
 grant execute on function public.hook_restrict_gmail_only(jsonb) to supabase_auth_admin;
 revoke execute on function public.hook_restrict_gmail_only(jsonb) from authenticated, anon, public;
-
--- Promote your Gmail account to admin after your first Google sign-in:
--- update public.profiles set role = 'admin' where lower(email) = lower('noelpadica2015@gmail.com');

@@ -5,6 +5,7 @@ import { supabase } from "../lib/supabase";
 export type AdminBooking = {
   id: number;
   user_id: string;
+  customer_email?: string | null;
   service: string;
   price: number;
   booking_date: string;
@@ -150,6 +151,43 @@ export default function AdminDashboard({
     return map;
   }, [users]);
 
+  const sendConfirmationEmail = useCallback(
+    async (booking: {
+      user_id: string;
+      customer_email?: string | null;
+      service: string;
+      price: number;
+      booking_date: string;
+      booking_time: string;
+      bike_type?: string | null;
+      status: string;
+    }) => {
+      const owner = usersById.get(booking.user_id);
+      const email = owner?.email || booking.customer_email || "";
+      if (!email) return false;
+
+      try {
+        const { error } = await supabase.functions.invoke("send-booking-email", {
+          body: {
+            email,
+            customerName: owner?.full_name || "Rider",
+            serviceName: booking.service,
+            bookingDate: booking.booking_date,
+            bookingTime: booking.booking_time,
+            bikeType: booking.bike_type ?? "",
+            price: booking.price,
+            status: booking.status,
+          },
+        });
+        return !error;
+      } catch {
+        // Non-blocking: booking confirmation and realtime website notification still succeed
+        return false;
+      }
+    },
+    [usersById]
+  );
+
   const stats = useMemo(() => {
     const completedRevenue = bookings
       .filter((b) => b.status === "completed")
@@ -187,6 +225,7 @@ export default function AdminDashboard({
         b.status,
         owner?.full_name ?? "",
         owner?.email ?? "",
+        b.customer_email ?? "",
       ]
         .join(" ")
         .toLowerCase();
@@ -252,9 +291,13 @@ export default function AdminDashboard({
     if (!Number.isFinite(numericPrice) || numericPrice < 0) return notify("Enter a valid price", true);
     if (!form.booking_date) return notify("Choose a booking date", true);
 
+    const existingBooking = form.id !== null ? bookings.find((b) => b.id === form.id) : null;
+    const owner = usersById.get(form.user_id);
+
     setSavingForm(true);
     const payload = {
       user_id: form.user_id,
+      customer_email: owner?.email ?? existingBooking?.customer_email ?? null,
       service: form.service.trim(),
       price: numericPrice,
       booking_date: form.booking_date,
@@ -274,7 +317,18 @@ export default function AdminDashboard({
       return;
     }
 
-    notify(form.id === null ? "Booking created" : `Booking #${form.id} updated`);
+    const becameConfirmed = form.status === "confirmed" && existingBooking?.status !== "confirmed";
+    if (becameConfirmed) {
+      const emailSent = await sendConfirmationEmail(payload);
+      notify(
+        emailSent
+          ? `Booking #${form.id ?? ""} confirmed — customer notified in-app & by email!`
+          : `Booking confirmed — customer notified in-app!`
+      );
+    } else {
+      notify(form.id === null ? "Booking created" : `Booking #${form.id} updated`);
+    }
+
     setFormOpen(false);
     await onReloadBookings();
   };
@@ -283,11 +337,23 @@ export default function AdminDashboard({
     setBusyId(`booking-${b.id}`);
     const { error } = await supabase.from("service_bookings").update({ status }).eq("id", b.id);
     setBusyId(null);
-    if (error) notify(error.message, true);
-    else {
-      notify(`Booking #${b.id} → ${statusLabel(status)}`);
-      await onReloadBookings();
+    if (error) {
+      notify(error.message, true);
+      return;
     }
+
+    if (status === "confirmed" && b.status !== "confirmed") {
+      const emailSent = await sendConfirmationEmail({ ...b, status: "confirmed" });
+      notify(
+        emailSent
+          ? `Booking #${b.id} confirmed — customer notified in-app & by email!`
+          : `Booking #${b.id} confirmed — customer notified in-app!`
+      );
+    } else {
+      notify(`Booking #${b.id} → ${statusLabel(status)}`);
+    }
+
+    await onReloadBookings();
   };
 
   const deleteBooking = async (id: number) => {
@@ -329,10 +395,11 @@ export default function AdminDashboard({
         <span>Customer</span>
         <span>Schedule</span>
         <span>Status</span>
-        {!compact && <span>Actions</span>}
+        <span>Actions</span>
       </div>
       {rows.map((b) => {
         const owner = usersById.get(b.user_id);
+        const isBusy = busyId === `booking-${b.id}`;
         return (
           <div className={compact ? "admin-grid-row compact" : "admin-grid-row"} key={b.id}>
             <div>
@@ -345,7 +412,7 @@ export default function AdminDashboard({
             </div>
             <div>
               <strong>{owner?.full_name || "Customer"}</strong>
-              <small className="admin-sub">{owner?.email || b.user_id.slice(0, 8)}</small>
+              <small className="admin-sub">{owner?.email || b.customer_email || b.user_id.slice(0, 8)}</small>
             </div>
             <div>
               <strong>{b.booking_date}</strong>
@@ -355,7 +422,7 @@ export default function AdminDashboard({
               <select
                 aria-label={`Status for booking #${b.id}`}
                 value={b.status}
-                disabled={busyId === `booking-${b.id}`}
+                disabled={isBusy}
                 onChange={(e) => updateBookingStatus(b, e.target.value)}
                 className={`status-select status-${b.status}`}
               >
@@ -366,36 +433,68 @@ export default function AdminDashboard({
                 ))}
               </select>
             </div>
-            {!compact && (
-              <div className="admin-row-actions">
-                <button className="btn-inline" type="button" onClick={() => openEditBooking(b)}>
-                  Edit
+            <div className="admin-row-actions">
+              {b.status === "pending" && (
+                <button
+                  className="btn-inline btn-inline-confirm"
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => updateBookingStatus(b, "confirmed")}
+                >
+                  {isBusy ? "Confirming…" : "Confirm Booking"}
                 </button>
-                {confirmDeleteId === b.id ? (
-                  <>
+              )}
+              {b.status === "confirmed" && (
+                <button
+                  className="btn-inline btn-inline-confirm"
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => updateBookingStatus(b, "completed")}
+                >
+                  Complete
+                </button>
+              )}
+              {(b.status === "pending" || b.status === "confirmed") && (
+                <button
+                  className="btn-inline"
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => updateBookingStatus(b, "cancelled")}
+                >
+                  Cancel
+                </button>
+              )}
+              {!compact && (
+                <>
+                  <button className="btn-inline" type="button" onClick={() => openEditBooking(b)}>
+                    Edit
+                  </button>
+                  {confirmDeleteId === b.id ? (
+                    <>
+                      <button
+                        className="btn-inline btn-inline-danger"
+                        type="button"
+                        disabled={busyId === `delete-${b.id}`}
+                        onClick={() => deleteBooking(b.id)}
+                      >
+                        {busyId === `delete-${b.id}` ? "Deleting…" : "Confirm"}
+                      </button>
+                      <button className="btn-inline" type="button" onClick={() => setConfirmDeleteId(null)}>
+                        Keep
+                      </button>
+                    </>
+                  ) : (
                     <button
                       className="btn-inline btn-inline-danger"
                       type="button"
-                      disabled={busyId === `delete-${b.id}`}
-                      onClick={() => deleteBooking(b.id)}
+                      onClick={() => setConfirmDeleteId(b.id)}
                     >
-                      {busyId === `delete-${b.id}` ? "Deleting…" : "Confirm"}
+                      Delete
                     </button>
-                    <button className="btn-inline" type="button" onClick={() => setConfirmDeleteId(null)}>
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    className="btn-inline btn-inline-danger"
-                    type="button"
-                    onClick={() => setConfirmDeleteId(b.id)}
-                  >
-                    Delete
-                  </button>
-                )}
-              </div>
-            )}
+                  )}
+                </>
+              )}
+            </div>
           </div>
         );
       })}
