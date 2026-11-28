@@ -1,7 +1,7 @@
 -- CycleHub canonical Supabase schema
 -- Active public tables:
 --   1. public.profiles         (registered Google users + role: 'customer' | 'admin')
---   2. public.service_bookings (bike service appointments + customer cancel / admin workflow)
+--   2. public.service_bookings (detailed bike service appointments + customer cancel / admin workflow)
 --   3. public.notifications    (real-time website notifications triggered on booking confirmation)
 -- Safe to run in the Supabase SQL Editor on a fresh or existing project.
 
@@ -43,15 +43,62 @@ create table if not exists public.service_bookings (
   customer_email text,
   service text not null,
   price numeric(12, 2) not null,
+  total_price numeric(12, 2),
   booking_date date not null,
   booking_time text not null,
+  service_mode text not null default 'drop_off'
+    check (service_mode in ('drop_off', 'home_service')),
   bike_type text,
+  bike_brand text,
+  phone_number text,
+  address text,
+  landmark text,
+  notes text,
+  payment_method text not null default 'cash'
+    check (payment_method in ('cash', 'gcash_bank')),
   status text not null default 'pending'
     check (status in ('pending', 'confirmed', 'completed', 'cancelled')),
   created_at timestamptz not null default now()
 );
 
+-- Safe idempotent column additions for existing databases
 alter table public.service_bookings add column if not exists customer_email text;
+alter table public.service_bookings add column if not exists service_mode text not null default 'drop_off';
+alter table public.service_bookings add column if not exists bike_brand text;
+alter table public.service_bookings add column if not exists phone_number text;
+alter table public.service_bookings add column if not exists address text;
+alter table public.service_bookings add column if not exists landmark text;
+alter table public.service_bookings add column if not exists notes text;
+alter table public.service_bookings add column if not exists payment_method text not null default 'cash';
+alter table public.service_bookings add column if not exists total_price numeric(12, 2);
+
+update public.service_bookings
+set total_price = price
+where total_price is null;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'service_bookings_service_mode_check'
+      and conrelid = 'public.service_bookings'::regclass
+  ) then
+    alter table public.service_bookings
+      add constraint service_bookings_service_mode_check
+      check (service_mode in ('drop_off', 'home_service'));
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'service_bookings_payment_method_check'
+      and conrelid = 'public.service_bookings'::regclass
+  ) then
+    alter table public.service_bookings
+      add constraint service_bookings_payment_method_check
+      check (payment_method in ('cash', 'gcash_bank'));
+  end if;
+end $$;
+
 create index if not exists service_bookings_user_id_idx on public.service_bookings(user_id);
 
 -- 3. Notifications table
@@ -120,9 +167,17 @@ begin
        or new.customer_email is distinct from old.customer_email
        or new.service is distinct from old.service
        or new.price is distinct from old.price
+       or new.total_price is distinct from old.total_price
        or new.booking_date is distinct from old.booking_date
        or new.booking_time is distinct from old.booking_time
-       or new.bike_type is distinct from old.bike_type then
+       or new.service_mode is distinct from old.service_mode
+       or new.bike_type is distinct from old.bike_type
+       or new.bike_brand is distinct from old.bike_brand
+       or new.phone_number is distinct from old.phone_number
+       or new.address is distinct from old.address
+       or new.landmark is distinct from old.landmark
+       or new.notes is distinct from old.notes
+       or new.payment_method is distinct from old.payment_method then
       raise exception 'Customers can only change booking status to cancelled.';
     end if;
 

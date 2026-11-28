@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
-import AdminDashboard from "./components/AdminDashboard";
+import AdminDashboard, { type PaymentMethod, type ServiceMode } from "./components/AdminDashboard";
 import NotificationBell, { type AppNotification } from "./components/NotificationBell";
 import Deck from "./Deck";
 import { isConfigured, supabase } from "./lib/supabase";
@@ -15,18 +15,42 @@ type Booking = {
   customer_email?: string | null;
   service: string;
   price: number;
+  total_price?: number | null;
   booking_date: string;
   booking_time: string;
+  service_mode?: ServiceMode | string | null;
   bike_type: string | null;
+  bike_brand?: string | null;
+  phone_number?: string | null;
+  address?: string | null;
+  landmark?: string | null;
+  notes?: string | null;
+  payment_method?: PaymentMethod | string | null;
   status: string;
   created_at: string;
 };
 type UserRole = "customer" | "admin";
 type Notify = (message: string, error?: boolean) => void;
 
+const HOME_SERVICE_FEE = 150;
+const BIKE_TYPES = [
+  "Mountain Bike",
+  "Road Bike",
+  "Gravel Bike",
+  "Folding Bike",
+  "City / Commuter",
+  "Fixie / BMX",
+  "E-Bike",
+  "Other",
+] as const;
+
 const heroImage =
   "https://images.unsplash.com/photo-1635126039432-1742dbb90506?crop=entropy&cs=tinysrgb&fit=crop&fm=jpg&q=85&w=1600";
 const statusLabel = (s: string) => s.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+const serviceModeLabel = (m?: string | null) =>
+  m === "home_service" ? "Home Service / Pick-up" : "Shop Drop-off";
+const paymentMethodLabel = (m?: string | null) =>
+  m === "gcash_bank" ? "GCash / Bank Transfer" : "Cash on Service";
 const peso = (value: number) => `₱${Number(value).toLocaleString("en-PH")}`;
 const fmtDate = (d: string) => new Date(d).toLocaleString("en-PH", { dateStyle: "medium", timeStyle: "short" });
 const services = [
@@ -35,6 +59,22 @@ const services = [
   { name: "Tire Replacement", price: 200, copy: "Install and pressure check" },
   { name: "Full Bike Service", price: 1200, copy: "Complete inspection and tune-up" },
 ] as const;
+
+function getTodayLocalIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function isValidPhoneNumber(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (!/^[\d\s+\-()]+$/.test(trimmed)) return false;
+  const digits = trimmed.replace(/\D/g, "");
+  return digits.length >= 10 && digits.length <= 13;
+}
 
 function readAuthErrorFromUrl(): string | null {
   const searchParams = new URLSearchParams(window.location.search);
@@ -330,13 +370,39 @@ function ServicesPage({
   preselect: string;
   onBooked: () => Promise<void>;
 }) {
+  const todayIso = getTodayLocalIso();
   const [selected, setSelected] = useState<(typeof services)[number]>(
     services.find((s) => s.name === preselect) ?? services[0]
   );
-  const [date, setDate] = useState("");
+  const [date, setDate] = useState(todayIso);
   const [time, setTime] = useState("10:00 AM");
-  const [bike, setBike] = useState("");
+  const [serviceMode, setServiceMode] = useState<ServiceMode>("drop_off");
+  const [bikeType, setBikeType] = useState<string>("Mountain Bike");
+  const [otherBikeType, setOtherBikeType] = useState("");
+  const [bikeBrand, setBikeBrand] = useState("");
+  const [phoneNumber, setPhoneNumber] = useState("");
+  const [address, setAddress] = useState("");
+  const [landmark, setLandmark] = useState("");
+  const [notes, setNotes] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
   const [busy, setBusy] = useState(false);
+
+  const uid = session?.user.id;
+  useEffect(() => {
+    if (!uid) return;
+    supabase
+      .from("profiles")
+      .select("phone")
+      .eq("id", uid)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (data?.phone) setPhoneNumber((prev) => prev || data.phone);
+      });
+  }, [uid]);
+
+  const homeFee = serviceMode === "home_service" ? HOME_SERVICE_FEE : 0;
+  const totalPrice = selected.price + homeFee;
+  const resolvedBikeType = bikeType === "Other" ? otherBikeType.trim() : bikeType;
 
   const book = async () => {
     if (!session) {
@@ -344,19 +410,40 @@ function ServicesPage({
       navigate("login");
       return;
     }
-    if (!date || date < new Date().toISOString().slice(0, 10)) {
+    if (!date || date < todayIso) {
       notify("Choose a date from today onward", true);
       return;
     }
+    if (!resolvedBikeType) {
+      notify("Please select or specify your bike type", true);
+      return;
+    }
+    if (!isValidPhoneNumber(phoneNumber)) {
+      notify("Enter a valid contact number (e.g. 0917 123 4567)", true);
+      return;
+    }
+    if (serviceMode === "home_service" && address.trim().length < 6) {
+      notify("Please enter your street, barangay, and city address for Home Service", true);
+      return;
+    }
+
     setBusy(true);
     const { error } = await supabase.from("service_bookings").insert({
       user_id: session.user.id,
       customer_email: session.user.email ?? null,
       service: selected.name,
       price: selected.price,
+      total_price: totalPrice,
       booking_date: date,
       booking_time: time,
-      bike_type: bike.trim() || null,
+      service_mode: serviceMode,
+      bike_type: resolvedBikeType,
+      bike_brand: bikeBrand.trim() || null,
+      phone_number: phoneNumber.trim(),
+      address: serviceMode === "home_service" ? address.trim() : null,
+      landmark: serviceMode === "home_service" ? landmark.trim() || null : null,
+      notes: notes.trim() || null,
+      payment_method: paymentMethod,
       status: "pending",
     });
     setBusy(false);
@@ -399,30 +486,187 @@ function ServicesPage({
             ))}
           </div>
         </section>
+
         <section className="schedule-card">
           <span className="eyebrow">SCHEDULE</span>
           <h2>Choose a time</h2>
-          <label>
-            Date
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-          </label>
-          <label>
-            Time
-            <select value={time} onChange={(e) => setTime(e.target.value)}>
-              <option>9:00 AM</option>
-              <option>10:00 AM</option>
-              <option>1:30 PM</option>
-              <option>3:00 PM</option>
-            </select>
-          </label>
-          <label>
-            Bike type
-            <input value={bike} onChange={(e) => setBike(e.target.value)} placeholder="e.g. Mountain bike" />
-          </label>
-          <div className="service-total">
-            <span>Total price</span>
-            <strong>{peso(selected.price)}</strong>
+
+          <div className="schedule-group">
+            <span className="schedule-group-label">1. Date & Time</span>
+            <div className="schedule-two-col">
+              <label>
+                Date *
+                <input type="date" min={todayIso} value={date} onChange={(e) => setDate(e.target.value)} />
+              </label>
+              <label>
+                Time *
+                <select value={time} onChange={(e) => setTime(e.target.value)}>
+                  <option>9:00 AM</option>
+                  <option>10:00 AM</option>
+                  <option>1:30 PM</option>
+                  <option>3:00 PM</option>
+                </select>
+              </label>
+            </div>
           </div>
+
+          <div className="schedule-group">
+            <span className="schedule-group-label">2. Service Option *</span>
+            <div className="mode-toggle-grid" role="radiogroup" aria-label="Service Option">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={serviceMode === "drop_off"}
+                className={serviceMode === "drop_off" ? "mode-card selected" : "mode-card"}
+                onClick={() => setServiceMode("drop_off")}
+              >
+                <strong>Shop Drop-off</strong>
+                <small>Free (+₱0)</small>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={serviceMode === "home_service"}
+                className={serviceMode === "home_service" ? "mode-card selected" : "mode-card"}
+                onClick={() => setServiceMode("home_service")}
+              >
+                <strong>Home Service / Pick-up</strong>
+                <small>+₱150 service fee</small>
+              </button>
+            </div>
+          </div>
+
+          <div className="schedule-group">
+            <span className="schedule-group-label">3. Bike Details</span>
+            <div className="pill-field-label">Bike Type *</div>
+            <div className="choice-pills" role="radiogroup" aria-label="Bike Type">
+              {BIKE_TYPES.map((type) => (
+                <button
+                  key={type}
+                  type="button"
+                  role="radio"
+                  aria-checked={bikeType === type}
+                  className={bikeType === type ? "choice-pill selected" : "choice-pill"}
+                  onClick={() => setBikeType(type)}
+                >
+                  {type}
+                </button>
+              ))}
+            </div>
+            {bikeType === "Other" && (
+              <label style={{ marginTop: 10 }}>
+                Specify bike type *
+                <input
+                  value={otherBikeType}
+                  onChange={(e) => setOtherBikeType(e.target.value)}
+                  placeholder="e.g. Tandem, Cargo bike, Kids bike"
+                />
+              </label>
+            )}
+            <label style={{ marginTop: 12 }}>
+              Bike Brand & Model (Optional)
+              <input
+                value={bikeBrand}
+                onChange={(e) => setBikeBrand(e.target.value)}
+                placeholder="e.g. Giant Talon, Trinx, Sunpeed"
+              />
+            </label>
+          </div>
+
+          <div className="schedule-group">
+            <span className="schedule-group-label">4. Contact & Location</span>
+            <label>
+              Contact Number *
+              <input
+                type="tel"
+                value={phoneNumber}
+                onChange={(e) => setPhoneNumber(e.target.value)}
+                placeholder="09XX XXX XXXX"
+                autoComplete="tel"
+              />
+            </label>
+            {serviceMode === "home_service" ? (
+              <>
+                <label>
+                  Street / Barangay / City Address *
+                  <input
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    placeholder="e.g. 123 Banilad Rd, Brgy. Banilad, Cebu City"
+                    autoComplete="street-address"
+                  />
+                </label>
+                <label>
+                  Landmark / Delivery Notes (Optional)
+                  <input
+                    value={landmark}
+                    onChange={(e) => setLandmark(e.target.value)}
+                    placeholder="e.g. Near blue gate, call on arrival"
+                  />
+                </label>
+              </>
+            ) : (
+              <div className="dropoff-info-box">
+                <strong>Shop Drop-off Reminder:</strong> Bring your bike to CycleHub Cebu City on your chosen date
+                and time slot. No home address required.
+              </div>
+            )}
+          </div>
+
+          <div className="schedule-group">
+            <span className="schedule-group-label">5. Issue Notes & Payment</span>
+            <label>
+              Issue / Mechanic Notes (Optional)
+              <textarea
+                rows={3}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="e.g. Brake tuning, noisy chain, flat rear tire"
+              />
+            </label>
+            <div className="pill-field-label">Payment Method *</div>
+            <div className="choice-pills payment-pills" role="radiogroup" aria-label="Payment Method">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={paymentMethod === "cash"}
+                className={paymentMethod === "cash" ? "choice-pill selected" : "choice-pill"}
+                onClick={() => setPaymentMethod("cash")}
+              >
+                Cash on Service
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={paymentMethod === "gcash_bank"}
+                className={paymentMethod === "gcash_bank" ? "choice-pill selected" : "choice-pill"}
+                onClick={() => setPaymentMethod("gcash_bank")}
+              >
+                GCash / Bank Transfer
+              </button>
+            </div>
+          </div>
+
+          <div className="service-total-box">
+            <div className="service-breakdown">
+              <span>{selected.name}</span>
+              <span>{peso(selected.price)}</span>
+            </div>
+            {homeFee > 0 && (
+              <div className="service-breakdown">
+                <span>Home Service / Pick-up Fee</span>
+                <span>+{peso(homeFee)}</span>
+              </div>
+            )}
+            <div className="service-total">
+              <span>Total price</span>
+              <strong>{peso(totalPrice)}</strong>
+            </div>
+            <small className="service-price-note">
+              Estimated labor only; replacement parts quoted separately if needed.
+            </small>
+          </div>
+
           <Button className="full" disabled={busy} onClick={book}>
             {busy ? "Booking…" : session ? "Book Service" : "Sign in with Google to Book"}
           </Button>
@@ -553,6 +797,8 @@ function BookingsPage({
 
       {bookings.map((b) => {
         const canCancel = b.status === "pending" || b.status === "confirmed";
+        const isHome = b.service_mode === "home_service";
+        const finalPrice = Number(b.total_price ?? b.price);
         return (
           <div key={b.id} className="tracking-card" style={{ marginBlock: 20 }}>
             <div className="tracking-head">
@@ -561,22 +807,59 @@ function BookingsPage({
                   BOOKING #{b.id} · {b.booking_date} · {b.booking_time}
                 </small>
                 <h2>{b.service}</h2>
+                <div className="booking-badges-row">
+                  <span className={isHome ? "mode-badge mode-home" : "mode-badge mode-dropoff"}>
+                    {serviceModeLabel(b.service_mode)}
+                  </span>
+                  <span className="payment-badge">{paymentMethodLabel(b.payment_method)}</span>
+                </div>
               </div>
-              <span className={`status status-badge-${b.status}`}>{statusLabel(b.status)}</span>
+              <div className="tracking-head-right">
+                <span className={`status status-badge-${b.status}`}>{statusLabel(b.status)}</span>
+                <strong className="booking-final-price">{peso(finalPrice)}</strong>
+                {isHome && <small className="booking-fee-sub">incl. ₱150 home fee</small>}
+              </div>
             </div>
-            <div className="order-products">
+
+            <div className="booking-meta-grid">
               <div>
-                <span>
-                  <strong>{b.bike_type || "Standard Bike"}</strong>
-                  <small>Booked {fmtDate(b.created_at)}</small>
-                </span>
-                <strong>{peso(b.price)}</strong>
+                <small>Bike</small>
+                <strong>
+                  {b.bike_type || "Standard Bike"}
+                  {b.bike_brand ? ` · ${b.bike_brand}` : ""}
+                </strong>
+              </div>
+              <div>
+                <small>Contact Number</small>
+                <strong>{b.phone_number || "—"}</strong>
+              </div>
+              <div>
+                <small>{isHome ? "Service Address" : "Location"}</small>
+                <strong>
+                  {isHome ? b.address || "—" : "CycleHub Shop · Cebu City"}
+                </strong>
+                {isHome && b.landmark && <span className="booking-meta-sub">Landmark: {b.landmark}</span>}
+              </div>
+              <div>
+                <small>Booked On</small>
+                <strong>{fmtDate(b.created_at)}</strong>
               </div>
             </div>
+
+            {b.notes && (
+              <div className="booking-notes-box">
+                <small>Mechanic Notes</small>
+                <p>{b.notes}</p>
+              </div>
+            )}
+
             <div className="booking-card-foot">
               <small className="booking-status-hint">
                 {b.status === "pending" && "Awaiting confirmation from CycleHub."}
-                {b.status === "confirmed" && "Confirmed! Bring your bike at your scheduled slot."}
+                {b.status === "confirmed" &&
+                  (isHome
+                    ? "Confirmed! Our mechanic will contact you before heading to your address."
+                    : "Confirmed! Bring your bike at your scheduled slot.")}
                 {b.status === "completed" && "Service completed. Enjoy your ride!"}
                 {b.status === "cancelled" && "This booking has been cancelled."}
               </small>
@@ -774,11 +1057,11 @@ function AccountPage({
                 <span>
                   <strong>{b.service}</strong>
                   <small>
-                    {b.booking_date} · {b.booking_time}
+                    {b.booking_date} · {b.booking_time} · {serviceModeLabel(b.service_mode)}
                   </small>
                 </span>
                 <span className={`status status-badge-${b.status}`}>{statusLabel(b.status)}</span>
-                <strong>{peso(b.price)}</strong>
+                <strong>{peso(Number(b.total_price ?? b.price))}</strong>
                 <Button variant="secondary" onClick={() => navigate("bookings")}>
                   Manage
                 </Button>
@@ -884,7 +1167,13 @@ export default function App() {
     if (!uid) return setBookings([]);
     // RLS: customers receive only their own rows, admins receive all rows
     const { data } = await supabase.from("service_bookings").select("*").order("created_at", { ascending: false });
-    setBookings((data ?? []).map((b: Booking) => ({ ...b, price: Number(b.price) })));
+    setBookings(
+      (data ?? []).map((b: Booking) => ({
+        ...b,
+        price: Number(b.price),
+        total_price: b.total_price != null ? Number(b.total_price) : Number(b.price),
+      }))
+    );
   }, [uid]);
 
   const reloadNotifications = useCallback(async () => {
