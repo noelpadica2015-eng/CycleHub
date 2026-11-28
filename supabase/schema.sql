@@ -40,8 +40,10 @@ end $$;
 create table if not exists public.service_bookings (
   id bigserial primary key,
   user_id uuid not null references auth.users(id) on delete cascade,
+  customer_name text,
   customer_email text,
   service text not null,
+  selected_services jsonb not null default '[]'::jsonb,
   price numeric(12, 2) not null,
   total_price numeric(12, 2),
   booking_date date not null,
@@ -62,7 +64,9 @@ create table if not exists public.service_bookings (
 );
 
 -- Safe idempotent column additions for existing databases
+alter table public.service_bookings add column if not exists customer_name text;
 alter table public.service_bookings add column if not exists customer_email text;
+alter table public.service_bookings add column if not exists selected_services jsonb not null default '[]'::jsonb;
 alter table public.service_bookings add column if not exists service_mode text not null default 'drop_off';
 alter table public.service_bookings add column if not exists bike_brand text;
 alter table public.service_bookings add column if not exists phone_number text;
@@ -164,8 +168,10 @@ begin
     end if;
 
     if new.user_id is distinct from old.user_id
+       or new.customer_name is distinct from old.customer_name
        or new.customer_email is distinct from old.customer_email
        or new.service is distinct from old.service
+       or new.selected_services is distinct from old.selected_services
        or new.price is distinct from old.price
        or new.total_price is distinct from old.total_price
        or new.booking_date is distinct from old.booking_date

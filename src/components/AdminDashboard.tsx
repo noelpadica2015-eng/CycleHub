@@ -1,15 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
+import {
+  BIKE_TYPES,
+  HOME_SERVICE_FEE,
+  SERVICE_OPTIONS,
+  normalizeSelectedServices,
+  type PaymentMethod,
+  type SelectedService,
+  type ServiceMode,
+} from "../lib/bookingCatalog";
 import { supabase } from "../lib/supabase";
 
-export type ServiceMode = "drop_off" | "home_service";
-export type PaymentMethod = "cash" | "gcash_bank";
+export type { PaymentMethod, SelectedService, ServiceMode };
 
 export type AdminBooking = {
   id: number;
   user_id: string;
+  customer_name?: string | null;
   customer_email?: string | null;
   service: string;
+  selected_services?: SelectedService[] | null;
   price: number;
   total_price?: number | null;
   booking_date: string;
@@ -36,19 +46,13 @@ export type AdminProfile = {
   created_at: string;
 };
 
-type ServiceOption = {
-  name: string;
-  price: number;
-  copy: string;
-};
-
 type AdminTab = "Overview" | "Bookings" | "Users";
 
 type BookingFormState = {
   id: number | null;
   user_id: string;
-  service: string;
-  price: string;
+  customer_name: string;
+  selected_service_ids: string[];
   service_mode: ServiceMode;
   booking_date: string;
   booking_time: string;
@@ -62,19 +66,8 @@ type BookingFormState = {
   status: string;
 };
 
-const HOME_SERVICE_FEE = 150;
 const BOOKING_STATUSES = ["pending", "confirmed", "completed", "cancelled"] as const;
 const TIME_SLOTS = ["9:00 AM", "10:00 AM", "1:30 PM", "3:00 PM"] as const;
-const BIKE_TYPES = [
-  "Mountain Bike",
-  "Road Bike",
-  "Gravel Bike",
-  "Folding Bike",
-  "City / Commuter",
-  "Fixie / BMX",
-  "E-Bike",
-  "Other",
-] as const;
 
 const statusLabel = (s: string) => s.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 const serviceModeLabel = (m?: string | null) =>
@@ -125,7 +118,6 @@ function UserAvatar({ profile }: { profile: Pick<AdminProfile, "full_name" | "em
 export default function AdminDashboard({
   session,
   bookings,
-  services,
   onReloadBookings,
   onBackToSite,
   onLogout,
@@ -133,7 +125,6 @@ export default function AdminDashboard({
 }: {
   session: Session;
   bookings: AdminBooking[];
-  services: readonly ServiceOption[];
   onReloadBookings: () => Promise<void>;
   onBackToSite: () => void;
   onLogout: () => void;
@@ -157,12 +148,12 @@ export default function AdminDashboard({
   const [form, setForm] = useState<BookingFormState>(() => ({
     id: null,
     user_id: session.user.id,
-    service: services[0]?.name ?? "Basic Tune-Up",
-    price: String(services[0]?.price ?? 500),
+    customer_name: "",
+    selected_service_ids: [SERVICE_OPTIONS[0].id],
     service_mode: "drop_off",
     booking_date: getTodayLocalIso(),
     booking_time: TIME_SLOTS[1],
-    bike_type: "Mountain Bike",
+    bike_type: BIKE_TYPES[0],
     bike_brand: "",
     phone_number: "",
     address: "",
@@ -204,6 +195,7 @@ export default function AdminDashboard({
   const sendConfirmationEmail = useCallback(
     async (booking: {
       user_id: string;
+      customer_name?: string | null;
       customer_email?: string | null;
       service: string;
       price: number;
@@ -212,7 +204,6 @@ export default function AdminDashboard({
       booking_time: string;
       bike_type?: string | null;
       bike_brand?: string | null;
-      service_mode?: string | null;
       status: string;
     }) => {
       const owner = usersById.get(booking.user_id);
@@ -224,7 +215,7 @@ export default function AdminDashboard({
         const { error } = await supabase.functions.invoke("send-booking-email", {
           body: {
             email,
-            customerName: owner?.full_name || "Rider",
+            customerName: booking.customer_name || owner?.full_name || "Rider",
             serviceName: booking.service,
             bookingDate: booking.booking_date,
             bookingTime: booking.booking_time,
@@ -235,7 +226,6 @@ export default function AdminDashboard({
         });
         return !error;
       } catch {
-        // Non-blocking: booking confirmation and realtime website notification still succeed
         return false;
       }
     },
@@ -270,9 +260,13 @@ export default function AdminDashboard({
       if (statusFilter !== "all" && b.status !== statusFilter) return false;
       if (!q) return true;
       const owner = usersById.get(b.user_id);
+      const itemNames = normalizeSelectedServices(b.selected_services, b.service, b.price)
+        .map((s) => s.name)
+        .join(" ");
       const haystack = [
         String(b.id),
         b.service,
+        itemNames,
         b.bike_type ?? "",
         b.bike_brand ?? "",
         b.phone_number ?? "",
@@ -284,6 +278,7 @@ export default function AdminDashboard({
         b.booking_date,
         b.booking_time,
         b.status,
+        b.customer_name ?? "",
         owner?.full_name ?? "",
         owner?.email ?? "",
         b.customer_email ?? "",
@@ -305,17 +300,16 @@ export default function AdminDashboard({
   }, [users, userSearch, roleFilter]);
 
   const openAddBooking = () => {
-    const defaultService = services[0] ?? { name: "Basic Tune-Up", price: 500 };
     const defaultUser = users[0];
     setForm({
       id: null,
       user_id: defaultUser?.id ?? session.user.id,
-      service: defaultService.name,
-      price: String(defaultService.price),
+      customer_name: defaultUser?.full_name ?? "",
+      selected_service_ids: [SERVICE_OPTIONS[0].id],
       service_mode: "drop_off",
       booking_date: getTodayLocalIso(),
       booking_time: TIME_SLOTS[1],
-      bike_type: "Mountain Bike",
+      bike_type: BIKE_TYPES[0],
       bike_brand: "",
       phone_number: defaultUser?.phone ?? "",
       address: "",
@@ -329,17 +323,23 @@ export default function AdminDashboard({
   };
 
   const openEditBooking = (b: AdminBooking) => {
+    const items = normalizeSelectedServices(b.selected_services, b.service, b.price);
+    const matchedIds = SERVICE_OPTIONS.filter((opt) =>
+      items.some((s) => s.id === opt.id || s.name.toLowerCase() === opt.name.toLowerCase())
+    ).map((opt) => opt.id);
+    const owner = usersById.get(b.user_id);
+
     setForm({
       id: b.id,
       user_id: b.user_id,
-      service: b.service,
-      price: String(b.price),
+      customer_name: b.customer_name || owner?.full_name || "",
+      selected_service_ids: matchedIds.length > 0 ? matchedIds : [SERVICE_OPTIONS[0].id],
       service_mode: b.service_mode === "home_service" ? "home_service" : "drop_off",
       booking_date: b.booking_date,
       booking_time: b.booking_time,
-      bike_type: b.bike_type ?? "Mountain Bike",
+      bike_type: b.bike_type ?? BIKE_TYPES[0],
       bike_brand: b.bike_brand ?? "",
-      phone_number: b.phone_number ?? "",
+      phone_number: b.phone_number ?? owner?.phone ?? "",
       address: b.address ?? "",
       landmark: b.landmark ?? "",
       notes: b.notes ?? "",
@@ -350,25 +350,36 @@ export default function AdminDashboard({
     setTab("Bookings");
   };
 
-  const handleServiceSelect = (serviceName: string) => {
-    const preset = services.find((s) => s.name === serviceName);
+  const toggleFormService = (serviceId: string) => {
     setForm((prev) => ({
       ...prev,
-      service: serviceName,
-      price: preset ? String(preset.price) : prev.price,
+      selected_service_ids: prev.selected_service_ids.includes(serviceId)
+        ? prev.selected_service_ids.filter((id) => id !== serviceId)
+        : [...prev.selected_service_ids, serviceId],
     }));
   };
 
-  const computedFormTotal =
-    (Number.isFinite(Number(form.price)) ? Number(form.price) : 0) +
-    (form.service_mode === "home_service" ? HOME_SERVICE_FEE : 0);
+  const formSelectedServices: SelectedService[] = useMemo(
+    () =>
+      SERVICE_OPTIONS.filter((s) => form.selected_service_ids.includes(s.id)).map(({ id, name, price }) => ({
+        id,
+        name,
+        price,
+      })),
+    [form.selected_service_ids]
+  );
+
+  const formSubtotal = useMemo(
+    () => formSelectedServices.reduce((sum, s) => sum + s.price, 0),
+    [formSelectedServices]
+  );
+
+  const computedFormTotal = formSubtotal + (form.service_mode === "home_service" ? HOME_SERVICE_FEE : 0);
 
   const saveBooking = async (e: React.FormEvent) => {
     e.preventDefault();
-    const numericPrice = Number(form.price);
     if (!form.user_id) return notify("Select a registered customer", true);
-    if (!form.service.trim()) return notify("Enter a service name", true);
-    if (!Number.isFinite(numericPrice) || numericPrice < 0) return notify("Enter a valid price", true);
+    if (formSelectedServices.length === 0) return notify("Select at least one service", true);
     if (!form.booking_date) return notify("Choose a booking date", true);
     if (form.service_mode === "home_service" && !form.address.trim()) {
       return notify("Enter an address for Home Service / Pick-up", true);
@@ -376,15 +387,17 @@ export default function AdminDashboard({
 
     const existingBooking = form.id !== null ? bookings.find((b) => b.id === form.id) : null;
     const owner = usersById.get(form.user_id);
-    const totalPrice = numericPrice + (form.service_mode === "home_service" ? HOME_SERVICE_FEE : 0);
+    const serviceSummary = formSelectedServices.map((s) => s.name).join(", ");
 
     setSavingForm(true);
     const payload = {
       user_id: form.user_id,
+      customer_name: form.customer_name.trim() || owner?.full_name || null,
       customer_email: owner?.email ?? existingBooking?.customer_email ?? null,
-      service: form.service.trim(),
-      price: numericPrice,
-      total_price: totalPrice,
+      service: serviceSummary,
+      selected_services: formSelectedServices,
+      price: formSubtotal,
+      total_price: computedFormTotal,
       booking_date: form.booking_date,
       booking_time: form.booking_time,
       service_mode: form.service_mode,
@@ -414,7 +427,7 @@ export default function AdminDashboard({
       const emailSent = await sendConfirmationEmail(payload);
       notify(
         emailSent
-          ? `Booking #${form.id ?? ""} confirmed — customer notified in-app & by email!`
+          ? `Booking confirmed — customer notified in-app & by email!`
           : `Booking confirmed — customer notified in-app!`
       );
     } else {
@@ -483,7 +496,7 @@ export default function AdminDashboard({
   const renderBookingsRows = (rows: AdminBooking[], compact = false) => (
     <section className="admin-table">
       <div className={compact ? "admin-grid-row admin-grid-head compact" : "admin-grid-row admin-grid-head"}>
-        <span>Service & Bike</span>
+        <span>Services & Bike</span>
         <span>Customer & Contact</span>
         <span>Schedule & Notes</span>
         <span>Status</span>
@@ -495,26 +508,34 @@ export default function AdminDashboard({
         const isHome = b.service_mode === "home_service";
         const displayPrice = finalPriceOf(b);
         const contactPhone = b.phone_number || owner?.phone || "";
+        const selectedItems = normalizeSelectedServices(b.selected_services, b.service, b.price);
         return (
           <div className={compact ? "admin-grid-row compact" : "admin-grid-row"} key={b.id}>
             <div className="admin-cell-stack">
               <strong>
-                #{b.id} · {b.service}
+                #{b.id} · {peso(displayPrice)}
               </strong>
+              <ul className="booking-services-list compact">
+                {selectedItems.map((s) => (
+                  <li key={`${b.id}-${s.id}`}>
+                    <span>{s.name}</span>
+                    <span>{peso(s.price)}</span>
+                  </li>
+                ))}
+              </ul>
               <div className="admin-pill-row">
                 <span className={isHome ? "mode-badge mode-home" : "mode-badge mode-dropoff"}>
-                  {isHome ? "Home Service" : "Shop Drop-off"}
+                  {isHome ? "Home Service (+₱150)" : "Shop Drop-off"}
                 </span>
                 <span className="payment-badge">{paymentMethodLabel(b.payment_method)}</span>
               </div>
               <small className="admin-sub">
-                <strong>{peso(displayPrice)}</strong>
-                {b.bike_type ? ` · ${b.bike_type}` : ""}
+                {b.bike_type || "Bike"}
                 {b.bike_brand ? ` (${b.bike_brand})` : ""}
               </small>
             </div>
             <div className="admin-cell-stack">
-              <strong>{owner?.full_name || "Customer"}</strong>
+              <strong>{b.customer_name || owner?.full_name || "Customer"}</strong>
               <small className="admin-sub">{owner?.email || b.customer_email || b.user_id.slice(0, 8)}</small>
               <small className="admin-contact-line">
                 <strong>Tel:</strong> {contactPhone || "Not provided"}
@@ -770,7 +791,7 @@ export default function AdminDashboard({
                 </div>
                 <div className="admin-form-grid">
                   <label>
-                    Customer
+                    Account
                     <select
                       value={form.user_id}
                       onChange={(e) => {
@@ -778,6 +799,7 @@ export default function AdminDashboard({
                         setForm((prev) => ({
                           ...prev,
                           user_id: e.target.value,
+                          customer_name: u?.full_name || prev.customer_name,
                           phone_number: prev.phone_number || u?.phone || "",
                         }));
                       }}
@@ -791,6 +813,41 @@ export default function AdminDashboard({
                     </select>
                   </label>
                   <label>
+                    Customer Name
+                    <input
+                      value={form.customer_name}
+                      onChange={(e) => setForm({ ...form, customer_name: e.target.value })}
+                      placeholder="Juan Dela Cruz"
+                    />
+                  </label>
+
+                  <div className="wide">
+                    <span className="admin-services-legend">
+                      Select Services ({formSelectedServices.length} selected · Final Total:{" "}
+                      <strong>{peso(computedFormTotal)}</strong>)
+                    </span>
+                    <div className="admin-service-checks">
+                      {SERVICE_OPTIONS.map((service) => {
+                        const checked = form.selected_service_ids.includes(service.id);
+                        return (
+                          <label
+                            key={service.id}
+                            className={checked ? "admin-service-check selected" : "admin-service-check"}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleFormService(service.id)}
+                            />
+                            <span>{service.name}</span>
+                            <strong>{peso(service.price)}</strong>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <label>
                     Service Option
                     <select
                       value={form.service_mode}
@@ -801,41 +858,6 @@ export default function AdminDashboard({
                       <option value="drop_off">Shop Drop-off (Free / +₱0)</option>
                       <option value="home_service">Home Service / Pick-up (+₱150)</option>
                     </select>
-                  </label>
-                  <label>
-                    Service Preset
-                    <select
-                      value={services.some((s) => s.name === form.service) ? form.service : "__custom__"}
-                      onChange={(e) => {
-                        if (e.target.value !== "__custom__") handleServiceSelect(e.target.value);
-                      }}
-                    >
-                      {services.map((s) => (
-                        <option key={s.name} value={s.name}>
-                          {s.name} ({peso(s.price)})
-                        </option>
-                      ))}
-                      <option value="__custom__">Custom service</option>
-                    </select>
-                  </label>
-                  <label>
-                    Service Name
-                    <input
-                      value={form.service}
-                      onChange={(e) => setForm({ ...form, service: e.target.value })}
-                      required
-                    />
-                  </label>
-                  <label>
-                    Base Service Price (₱) — Final: {peso(computedFormTotal)}
-                    <input
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={form.price}
-                      onChange={(e) => setForm({ ...form, price: e.target.value })}
-                      required
-                    />
                   </label>
                   <label>
                     Payment Method
@@ -873,17 +895,16 @@ export default function AdminDashboard({
                   </label>
                   <label>
                     Bike Type
-                    <input
-                      list="admin-bike-types"
+                    <select
                       value={form.bike_type}
                       onChange={(e) => setForm({ ...form, bike_type: e.target.value })}
-                      placeholder="e.g. Mountain Bike"
-                    />
-                    <datalist id="admin-bike-types">
-                      {BIKE_TYPES.filter((t) => t !== "Other").map((t) => (
-                        <option key={t} value={t} />
+                    >
+                      {BIKE_TYPES.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
                       ))}
-                    </datalist>
+                    </select>
                   </label>
                   <label>
                     Bike Brand & Model

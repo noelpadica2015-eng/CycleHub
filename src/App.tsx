@@ -1,8 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
-import AdminDashboard, { type PaymentMethod, type ServiceMode } from "./components/AdminDashboard";
+import AdminDashboard from "./components/AdminDashboard";
 import NotificationBell, { type AppNotification } from "./components/NotificationBell";
 import Deck from "./Deck";
+import {
+  BIKE_TYPES,
+  HOME_SERVICE_FEE,
+  SERVICE_OPTIONS,
+  normalizeSelectedServices,
+  type BikeType,
+  type PaymentMethod,
+  type SelectedService,
+  type ServiceMode,
+} from "./lib/bookingCatalog";
 import { isConfigured, supabase } from "./lib/supabase";
 
 const PAGES = ["home", "services", "bookings", "account", "login", "admin", "deck"] as const;
@@ -12,8 +22,10 @@ const toPage = (v: string | null): Page => ((PAGES as readonly string[]).include
 type Booking = {
   id: number;
   user_id: string;
+  customer_name?: string | null;
   customer_email?: string | null;
   service: string;
+  selected_services?: SelectedService[] | null;
   price: number;
   total_price?: number | null;
   booking_date: string;
@@ -32,18 +44,6 @@ type Booking = {
 type UserRole = "customer" | "admin";
 type Notify = (message: string, error?: boolean) => void;
 
-const HOME_SERVICE_FEE = 150;
-const BIKE_TYPES = [
-  "Mountain Bike",
-  "Road Bike",
-  "Gravel Bike",
-  "Folding Bike",
-  "City / Commuter",
-  "Fixie / BMX",
-  "E-Bike",
-  "Other",
-] as const;
-
 const heroImage =
   "https://images.unsplash.com/photo-1635126039432-1742dbb90506?crop=entropy&cs=tinysrgb&fit=crop&fm=jpg&q=85&w=1600";
 const statusLabel = (s: string) => s.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
@@ -53,12 +53,6 @@ const paymentMethodLabel = (m?: string | null) =>
   m === "gcash_bank" ? "GCash / Bank Transfer" : "Cash on Service";
 const peso = (value: number) => `₱${Number(value).toLocaleString("en-PH")}`;
 const fmtDate = (d: string) => new Date(d).toLocaleString("en-PH", { dateStyle: "medium", timeStyle: "short" });
-const services = [
-  { name: "Basic Tune-Up", price: 500, copy: "Clean, lubricate, and adjust" },
-  { name: "Brake Adjustment", price: 250, copy: "Check pads and brake balance" },
-  { name: "Tire Replacement", price: 200, copy: "Install and pressure check" },
-  { name: "Full Bike Service", price: 1200, copy: "Complete inspection and tune-up" },
-] as const;
 
 function getTodayLocalIso(): string {
   const now = new Date();
@@ -260,7 +254,7 @@ function Footer({ navigate }: { navigate: (p: Page) => void }) {
   );
 }
 
-function HomePage({ navigate, pickService }: { navigate: (p: Page) => void; pickService: (name: string) => void }) {
+function HomePage({ navigate, pickService }: { navigate: (p: Page) => void; pickService: (id: string) => void }) {
   return (
     <>
       <section
@@ -293,8 +287,8 @@ function HomePage({ navigate, pickService }: { navigate: (p: Page) => void; pick
           </div>
         </div>
         <div className="category-grid">
-          {services.map((s) => (
-            <button key={s.name} className="category-card" onClick={() => pickService(s.name)}>
+          {SERVICE_OPTIONS.map((s) => (
+            <button key={s.id} className="category-card" onClick={() => pickService(s.id)}>
               <span>
                 {s.name
                   .split(" ")
@@ -321,13 +315,13 @@ function HomePage({ navigate, pickService }: { navigate: (p: Page) => void; pick
           </div>
           <div className="spec-grid">
             <span>
-              <strong>1. Choose</strong>Pick the service your bike needs
+              <strong>1. Choose</strong>Pick one or more services your bike needs
             </span>
             <span>
-              <strong>2. Schedule</strong>Select a date and time
+              <strong>2. Schedule</strong>Select a date, time, and service option
             </span>
             <span>
-              <strong>3. Drop off</strong>Bring your bike to our shop in Cebu
+              <strong>3. Drop off or Home Service</strong>Visit our shop in Cebu or book pick-up
             </span>
             <span>
               <strong>4. Ride</strong>Pick up a bike that rides like new
@@ -341,7 +335,7 @@ function HomePage({ navigate, pickService }: { navigate: (p: Page) => void; pick
             ["01", "Expert Mechanics", "Real cycling specialists"],
             ["02", "Quality Workmanship", "Careful, thorough service"],
             ["03", "Fast Turnaround", "Back on the road quickly"],
-            ["04", "Easy Booking", "Pick a date and time online"],
+            ["04", "Easy Booking", "Pick services and schedule online"],
           ].map(([n, t, c]) => (
             <div key={t}>
               <span>{n}</span>
@@ -371,14 +365,18 @@ function ServicesPage({
   onBooked: () => Promise<void>;
 }) {
   const todayIso = getTodayLocalIso();
-  const [selected, setSelected] = useState<(typeof services)[number]>(
-    services.find((s) => s.name === preselect) ?? services[0]
-  );
+  const meta = (session?.user.user_metadata ?? {}) as Record<string, string | undefined>;
+  const initialSelection = useMemo(() => {
+    const match = SERVICE_OPTIONS.find((s) => s.id === preselect || s.name === preselect);
+    return [match ? match.id : SERVICE_OPTIONS[0].id];
+  }, [preselect]);
+
+  const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>(initialSelection);
+  const [customerName, setCustomerName] = useState(meta.full_name || meta.name || "");
   const [date, setDate] = useState(todayIso);
   const [time, setTime] = useState("10:00 AM");
   const [serviceMode, setServiceMode] = useState<ServiceMode>("drop_off");
-  const [bikeType, setBikeType] = useState<string>("Mountain Bike");
-  const [otherBikeType, setOtherBikeType] = useState("");
+  const [bikeType, setBikeType] = useState<BikeType>("Mountain Bike");
   const [bikeBrand, setBikeBrand] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
   const [address, setAddress] = useState("");
@@ -392,17 +390,37 @@ function ServicesPage({
     if (!uid) return;
     supabase
       .from("profiles")
-      .select("phone")
+      .select("full_name, phone")
       .eq("id", uid)
       .maybeSingle()
       .then(({ data }) => {
+        if (data?.full_name) setCustomerName((prev) => prev || data.full_name);
         if (data?.phone) setPhoneNumber((prev) => prev || data.phone);
       });
   }, [uid]);
 
+  const toggleService = (serviceId: string) => {
+    setSelectedServiceIds((prev) =>
+      prev.includes(serviceId) ? prev.filter((id) => id !== serviceId) : [...prev, serviceId]
+    );
+  };
+
+  const selectedServices: SelectedService[] = useMemo(
+    () =>
+      SERVICE_OPTIONS.filter((s) => selectedServiceIds.includes(s.id)).map(({ id, name, price }) => ({
+        id,
+        name,
+        price,
+      })),
+    [selectedServiceIds]
+  );
+
+  const servicesSubtotal = useMemo(
+    () => selectedServices.reduce((sum, s) => sum + s.price, 0),
+    [selectedServices]
+  );
   const homeFee = serviceMode === "home_service" ? HOME_SERVICE_FEE : 0;
-  const totalPrice = selected.price + homeFee;
-  const resolvedBikeType = bikeType === "Other" ? otherBikeType.trim() : bikeType;
+  const totalPrice = servicesSubtotal + homeFee;
 
   const book = async () => {
     if (!session) {
@@ -410,12 +428,16 @@ function ServicesPage({
       navigate("login");
       return;
     }
-    if (!date || date < todayIso) {
-      notify("Choose a date from today onward", true);
+    if (selectedServices.length === 0) {
+      notify("Please select at least one service", true);
       return;
     }
-    if (!resolvedBikeType) {
-      notify("Please select or specify your bike type", true);
+    if (customerName.trim().length < 2) {
+      notify("Please enter your name", true);
+      return;
+    }
+    if (!date || date < todayIso) {
+      notify("Choose a date from today onward", true);
       return;
     }
     if (!isValidPhoneNumber(phoneNumber)) {
@@ -427,17 +449,20 @@ function ServicesPage({
       return;
     }
 
+    const serviceSummary = selectedServices.map((s) => s.name).join(", ");
     setBusy(true);
     const { error } = await supabase.from("service_bookings").insert({
       user_id: session.user.id,
+      customer_name: customerName.trim(),
       customer_email: session.user.email ?? null,
-      service: selected.name,
-      price: selected.price,
+      service: serviceSummary,
+      selected_services: selectedServices,
+      price: servicesSubtotal,
       total_price: totalPrice,
       booking_date: date,
       booking_time: time,
       service_mode: serviceMode,
-      bike_type: resolvedBikeType,
+      bike_type: bikeType,
       bike_brand: bikeBrand.trim() || null,
       phone_number: phoneNumber.trim(),
       address: serviceMode === "home_service" ? address.trim() : null,
@@ -452,7 +477,7 @@ function ServicesPage({
       return;
     }
     await onBooked();
-    notify(`${selected.name} booked for ${date}, ${time}`);
+    notify(`Booked ${selectedServices.length} service${selectedServices.length === 1 ? "" : "s"} for ${date}, ${time}`);
     navigate("bookings");
   };
 
@@ -462,28 +487,40 @@ function ServicesPage({
         <div className="container">
           <span className="eyebrow">EXPERT CARE</span>
           <h1>Bike service</h1>
-          <p>Keep your bike safe, smooth, and ready for the next ride.</p>
+          <p>Choose one or more services to keep your bike safe, smooth, and ready for the next ride.</p>
         </div>
       </section>
       <main className="section container service-layout">
         <section>
-          <span className="eyebrow">CHOOSE A SERVICE</span>
+          <span className="eyebrow">SELECT SERVICES (CHOOSE ONE OR MORE)</span>
           <h2>What does your bike need?</h2>
+          <p className="service-selection-hint">
+            Selected: <strong>{selectedServices.length}</strong> service
+            {selectedServices.length === 1 ? "" : "s"} · Subtotal <strong>{peso(servicesSubtotal)}</strong>
+          </p>
           <div className="service-list">
-            {services.map((s) => (
-              <button
-                className={selected.name === s.name ? "selected" : ""}
-                onClick={() => setSelected(s)}
-                key={s.name}
-              >
-                <span />
-                <div>
-                  <strong>{s.name}</strong>
-                  <small>{s.copy}</small>
-                </div>
-                <b>{peso(s.price)}</b>
-              </button>
-            ))}
+            {SERVICE_OPTIONS.map((s) => {
+              const checked = selectedServiceIds.includes(s.id);
+              return (
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={checked}
+                  className={checked ? "selected" : ""}
+                  onClick={() => toggleService(s.id)}
+                  key={s.id}
+                >
+                  <span className="service-check-box" aria-hidden="true">
+                    {checked ? "✓" : ""}
+                  </span>
+                  <div>
+                    <strong>{s.name}</strong>
+                    <small>{s.copy}</small>
+                  </div>
+                  <b>{peso(s.price)}</b>
+                </button>
+              );
+            })}
           </div>
         </section>
 
@@ -539,7 +576,7 @@ function ServicesPage({
           <div className="schedule-group">
             <span className="schedule-group-label">3. Bike Details</span>
             <div className="pill-field-label">Bike Type *</div>
-            <div className="choice-pills" role="radiogroup" aria-label="Bike Type">
+            <div className="choice-pills bike-type-grid" role="radiogroup" aria-label="Bike Type">
               {BIKE_TYPES.map((type) => (
                 <button
                   key={type}
@@ -553,16 +590,6 @@ function ServicesPage({
                 </button>
               ))}
             </div>
-            {bikeType === "Other" && (
-              <label style={{ marginTop: 10 }}>
-                Specify bike type *
-                <input
-                  value={otherBikeType}
-                  onChange={(e) => setOtherBikeType(e.target.value)}
-                  placeholder="e.g. Tandem, Cargo bike, Kids bike"
-                />
-              </label>
-            )}
             <label style={{ marginTop: 12 }}>
               Bike Brand & Model (Optional)
               <input
@@ -576,23 +603,32 @@ function ServicesPage({
           <div className="schedule-group">
             <span className="schedule-group-label">4. Contact & Location</span>
             <label>
+              Customer Name *
+              <input
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder="Juan Dela Cruz"
+                autoComplete="name"
+              />
+            </label>
+            <label>
               Contact Number *
               <input
                 type="tel"
                 value={phoneNumber}
                 onChange={(e) => setPhoneNumber(e.target.value)}
-                placeholder="09XX XXX XXXX"
+                placeholder="0917 123 4567"
                 autoComplete="tel"
               />
             </label>
             {serviceMode === "home_service" ? (
               <>
                 <label>
-                  Street / Barangay / City Address *
+                  Location (Street / Barangay / City) *
                   <input
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
-                    placeholder="e.g. 123 Banilad Rd, Brgy. Banilad, Cebu City"
+                    placeholder="Street, Barangay, City"
                     autoComplete="street-address"
                   />
                 </label>
@@ -648,10 +684,19 @@ function ServicesPage({
           </div>
 
           <div className="service-total-box">
-            <div className="service-breakdown">
-              <span>{selected.name}</span>
-              <span>{peso(selected.price)}</span>
-            </div>
+            {selectedServices.length === 0 ? (
+              <div className="service-breakdown">
+                <span>No services selected yet</span>
+                <span>₱0</span>
+              </div>
+            ) : (
+              selectedServices.map((s) => (
+                <div className="service-breakdown" key={s.id}>
+                  <span>{s.name}</span>
+                  <span>{peso(s.price)}</span>
+                </div>
+              ))
+            )}
             {homeFee > 0 && (
               <div className="service-breakdown">
                 <span>Home Service / Pick-up Fee</span>
@@ -659,7 +704,9 @@ function ServicesPage({
               </div>
             )}
             <div className="service-total">
-              <span>Total price</span>
+              <span>
+                Total ({selectedServices.length} service{selectedServices.length === 1 ? "" : "s"})
+              </span>
               <strong>{peso(totalPrice)}</strong>
             </div>
             <small className="service-price-note">
@@ -667,8 +714,8 @@ function ServicesPage({
             </small>
           </div>
 
-          <Button className="full" disabled={busy} onClick={book}>
-            {busy ? "Booking…" : session ? "Book Service" : "Sign in with Google to Book"}
+          <Button className="full" disabled={busy || selectedServices.length === 0} onClick={book}>
+            {busy ? "Booking…" : session ? "Confirm Booking" : "Sign in with Google to Book"}
           </Button>
         </section>
       </main>
@@ -799,6 +846,7 @@ function BookingsPage({
         const canCancel = b.status === "pending" || b.status === "confirmed";
         const isHome = b.service_mode === "home_service";
         const finalPrice = Number(b.total_price ?? b.price);
+        const selectedItems = normalizeSelectedServices(b.selected_services, b.service, b.price);
         return (
           <div key={b.id} className="tracking-card" style={{ marginBlock: 20 }}>
             <div className="tracking-head">
@@ -806,7 +854,11 @@ function BookingsPage({
                 <small>
                   BOOKING #{b.id} · {b.booking_date} · {b.booking_time}
                 </small>
-                <h2>{b.service}</h2>
+                <h2>
+                  {selectedItems.length > 1
+                    ? `${selectedItems.length} Selected Services`
+                    : selectedItems[0]?.name || b.service}
+                </h2>
                 <div className="booking-badges-row">
                   <span className={isHome ? "mode-badge mode-home" : "mode-badge mode-dropoff"}>
                     {serviceModeLabel(b.service_mode)}
@@ -821,6 +873,24 @@ function BookingsPage({
               </div>
             </div>
 
+            <div className="booking-services-box">
+              <small>Selected Services</small>
+              <ul className="booking-services-list">
+                {selectedItems.map((s) => (
+                  <li key={`${b.id}-${s.id}`}>
+                    <span>{s.name}</span>
+                    <strong>{peso(s.price)}</strong>
+                  </li>
+                ))}
+                {isHome && (
+                  <li className="service-fee-item">
+                    <span>Home Service / Pick-up Fee</span>
+                    <strong>+{peso(HOME_SERVICE_FEE)}</strong>
+                  </li>
+                )}
+              </ul>
+            </div>
+
             <div className="booking-meta-grid">
               <div>
                 <small>Bike</small>
@@ -830,14 +900,13 @@ function BookingsPage({
                 </strong>
               </div>
               <div>
-                <small>Contact Number</small>
-                <strong>{b.phone_number || "—"}</strong>
+                <small>Contact</small>
+                <strong>{b.customer_name || session.user.email}</strong>
+                {b.phone_number && <span className="booking-meta-sub">{b.phone_number}</span>}
               </div>
               <div>
-                <small>{isHome ? "Service Address" : "Location"}</small>
-                <strong>
-                  {isHome ? b.address || "—" : "CycleHub Shop · Cebu City"}
-                </strong>
+                <small>{isHome ? "Service Location" : "Location"}</small>
+                <strong>{isHome ? b.address || "—" : "CycleHub Shop · Cebu City"}</strong>
                 {isHome && b.landmark && <span className="booking-meta-sub">Landmark: {b.landmark}</span>}
               </div>
               <div>
@@ -889,7 +958,7 @@ function BookingsPage({
             <span className="eyebrow">CONFIRM CANCELLATION</span>
             <h2 id="cancel-booking-title">Cancel Booking #{cancelTarget.id}?</h2>
             <p>
-              Are you sure you want to cancel your <strong>{cancelTarget.service}</strong> scheduled for{" "}
+              Are you sure you want to cancel your booking (<strong>{cancelTarget.service}</strong>) scheduled for{" "}
               <strong>
                 {cancelTarget.booking_date} at {cancelTarget.booking_time}
               </strong>
@@ -1052,21 +1121,24 @@ function AccountPage({
         )}
         {tab === "Your Bookings" &&
           (bookings.length ? (
-            bookings.map((b) => (
-              <div key={b.id} className="order-row" style={{ marginBottom: 10 }}>
-                <span>
-                  <strong>{b.service}</strong>
-                  <small>
-                    {b.booking_date} · {b.booking_time} · {serviceModeLabel(b.service_mode)}
-                  </small>
-                </span>
-                <span className={`status status-badge-${b.status}`}>{statusLabel(b.status)}</span>
-                <strong>{peso(Number(b.total_price ?? b.price))}</strong>
-                <Button variant="secondary" onClick={() => navigate("bookings")}>
-                  Manage
-                </Button>
-              </div>
-            ))
+            bookings.map((b) => {
+              const items = normalizeSelectedServices(b.selected_services, b.service, b.price);
+              return (
+                <div key={b.id} className="order-row" style={{ marginBottom: 10 }}>
+                  <span>
+                    <strong>{items.map((s) => s.name).join(", ")}</strong>
+                    <small>
+                      {b.booking_date} · {b.booking_time} · {serviceModeLabel(b.service_mode)}
+                    </small>
+                  </span>
+                  <span className={`status status-badge-${b.status}`}>{statusLabel(b.status)}</span>
+                  <strong>{peso(Number(b.total_price ?? b.price))}</strong>
+                  <Button variant="secondary" onClick={() => navigate("bookings")}>
+                    Manage
+                  </Button>
+                </div>
+              );
+            })
           ) : (
             <div className="empty-state">
               <h2>No bookings yet</h2>
@@ -1172,6 +1244,7 @@ export default function App() {
         ...b,
         price: Number(b.price),
         total_price: b.total_price != null ? Number(b.total_price) : Number(b.price),
+        selected_services: normalizeSelectedServices(b.selected_services, b.service, Number(b.price)),
       }))
     );
   }, [uid]);
@@ -1307,8 +1380,8 @@ export default function App() {
     notify("Signed out");
     navigate("home");
   };
-  const pickService = (name: string) => {
-    setPreselect(name);
+  const pickService = (id: string) => {
+    setPreselect(id);
     navigate("services");
   };
 
@@ -1375,7 +1448,6 @@ export default function App() {
       <AdminDashboard
         session={session}
         bookings={bookings}
-        services={services}
         onReloadBookings={reloadBookings}
         onBackToSite={() => navigate("home")}
         onLogout={logout}
