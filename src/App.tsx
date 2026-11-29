@@ -444,8 +444,8 @@ function ServicesPage({
       notify("Enter a valid contact number (e.g. 0917 123 4567)", true);
       return;
     }
-    if (serviceMode === "home_service" && address.trim().length < 6) {
-      notify("Please enter your street, barangay, and city address for Home Service", true);
+    if (address.trim().length < 4) {
+      notify("Please enter your address / location (Street, Barangay, City)", true);
       return;
     }
 
@@ -465,7 +465,7 @@ function ServicesPage({
       bike_type: bikeType,
       bike_brand: bikeBrand.trim() || null,
       phone_number: phoneNumber.trim(),
-      address: serviceMode === "home_service" ? address.trim() : null,
+      address: address.trim(),
       landmark: serviceMode === "home_service" ? landmark.trim() || null : null,
       notes: notes.trim() || null,
       payment_method: paymentMethod,
@@ -621,30 +621,29 @@ function ServicesPage({
                 autoComplete="tel"
               />
             </label>
+            <label>
+              Address / Location (Street, Barangay, City) *
+              <input
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="e.g. 123 Banilad Rd, Brgy. Banilad, Cebu City"
+                autoComplete="street-address"
+                required
+              />
+            </label>
             {serviceMode === "home_service" ? (
-              <>
-                <label>
-                  Location (Street / Barangay / City) *
-                  <input
-                    value={address}
-                    onChange={(e) => setAddress(e.target.value)}
-                    placeholder="Street, Barangay, City"
-                    autoComplete="street-address"
-                  />
-                </label>
-                <label>
-                  Landmark / Delivery Notes (Optional)
-                  <input
-                    value={landmark}
-                    onChange={(e) => setLandmark(e.target.value)}
-                    placeholder="e.g. Near blue gate, call on arrival"
-                  />
-                </label>
-              </>
+              <label>
+                Landmark / Delivery Notes (Optional)
+                <input
+                  value={landmark}
+                  onChange={(e) => setLandmark(e.target.value)}
+                  placeholder="e.g. Near blue gate, call on arrival"
+                />
+              </label>
             ) : (
               <div className="dropoff-info-box">
                 <strong>Shop Drop-off Reminder:</strong> Bring your bike to CycleHub Cebu City on your chosen date
-                and time slot. No home address required.
+                and time slot.
               </div>
             )}
           </div>
@@ -905,8 +904,8 @@ function BookingsPage({
                 {b.phone_number && <span className="booking-meta-sub">{b.phone_number}</span>}
               </div>
               <div>
-                <small>{isHome ? "Service Location" : "Location"}</small>
-                <strong>{isHome ? b.address || "—" : "CycleHub Shop · Cebu City"}</strong>
+                <small>{isHome ? "Service Address" : "Customer Address"}</small>
+                <strong>{b.address || (isHome ? "—" : "CycleHub Shop · Cebu City")}</strong>
                 {isHome && b.landmark && <span className="booking-meta-sub">Landmark: {b.landmark}</span>}
               </div>
               <div>

@@ -404,7 +404,7 @@ export default function AdminDashboard({
       bike_type: form.bike_type.trim() || null,
       bike_brand: form.bike_brand.trim() || null,
       phone_number: form.phone_number.trim() || null,
-      address: form.service_mode === "home_service" ? form.address.trim() || null : null,
+      address: form.address.trim() || null,
       landmark: form.service_mode === "home_service" ? form.landmark.trim() || null : null,
       notes: form.notes.trim() || null,
       payment_method: form.payment_method,
@@ -540,7 +540,7 @@ export default function AdminDashboard({
               <small className="admin-contact-line">
                 <strong>Tel:</strong> {contactPhone || "Not provided"}
               </small>
-              {isHome && (
+              {(isHome || b.address) && (
                 <small className="admin-address-line">
                   <strong>Addr:</strong> {b.address || "—"}
                   {b.landmark ? ` (${b.landmark})` : ""}
@@ -936,26 +936,24 @@ export default function AdminDashboard({
                       ))}
                     </select>
                   </label>
+                  <label className="wide">
+                    Address / Location (Street, Barangay, City)
+                    <input
+                      value={form.address}
+                      onChange={(e) => setForm({ ...form, address: e.target.value })}
+                      placeholder="Street, Barangay, City"
+                      required={form.service_mode === "home_service"}
+                    />
+                  </label>
                   {form.service_mode === "home_service" && (
-                    <>
-                      <label className="wide">
-                        Street / Barangay / City Address
-                        <input
-                          value={form.address}
-                          onChange={(e) => setForm({ ...form, address: e.target.value })}
-                          placeholder="Street, Barangay, City"
-                          required
-                        />
-                      </label>
-                      <label className="wide">
-                        Landmark / Delivery Notes
-                        <input
-                          value={form.landmark}
-                          onChange={(e) => setForm({ ...form, landmark: e.target.value })}
-                          placeholder="e.g. Near blue gate, call on arrival"
-                        />
-                      </label>
-                    </>
+                    <label className="wide">
+                      Landmark / Delivery Notes
+                      <input
+                        value={form.landmark}
+                        onChange={(e) => setForm({ ...form, landmark: e.target.value })}
+                        placeholder="e.g. Near blue gate, call on arrival"
+                      />
+                    </label>
                   )}
                   <label className="wide">
                     Issue / Mechanic Notes
